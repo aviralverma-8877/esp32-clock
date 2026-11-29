@@ -15,9 +15,15 @@ order — config mirrors the `immich-esp-client` project for the same board
 Standalone GPS clock. Reads NMEA from the NEO-6M, disciplines the ESP32
 internal RTC, and shows time / date / weekday on the TFT. No phone needed.
 
-- **Time:** NEO-6M (UTC, primary) → ESP32 internal RTC (holdover). Re-syncs
-  every 5 min. No battery-backed RTC, so after a power cut it shows "Syncing"
-  until the first GPS fix.
+- **Time sources:** GPS (NEO-6M, UTC) **and WiFi/NTP**, both → ESP32 internal
+  RTC holdover. GPS is tried first (free, no radio); if no time within ~10 s it
+  falls back to WiFi/NTP. **WiFi is used only to fetch the time, then the radio
+  is turned off** (timezone is fetched automatically, no manual TZ needed).
+- **WiFi setup:** when there's no time and no saved WiFi, the clock shows a
+  **QR code** — scan it to join the clock's `DeskClock-XXXX` hotspot, then pick
+  your home WiFi on the page that opens. Credentials + timezone are saved to
+  flash. No battery-backed RTC, so after a power cut it re-syncs from GPS or
+  WiFi in seconds.
 - **Two clock faces:** full-screen **digital** and **analog** (hands rendered
   into an off-screen sprite, flicker-free). A small GPS signal-bar icon sits in
   the top-right corner (amber blink = searching, green bars + sat count = fix).

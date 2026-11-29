@@ -34,13 +34,17 @@ Display driver config mirrors the `immich-esp-client` project for the same board
 
 ## 2. Timekeeping design
 
-- **Sources, in priority:** BLE phone time (Phase 2) → **GPS (NEO‑6M, primary)**
-  → ESP32 internal RTC (holdover). NTP over Wi‑Fi is an optional later fallback.
-- GPS sets the system clock on first fix, then re‑syncs every 5 min; the ESP32
-  crystal (~±20 ppm) carries time between syncs.
-- **Timezone:** fixed POSIX string (`IST-5:30` default) today. **Automatic TZ**
-  comes in Phase 2 from the phone (knows its zone + DST). An optional Wi‑Fi
-  lat/lon→timezone lookup is a possible fallback.
+- **Sources, in priority:** BLE phone time (Phase 2) → **GPS (NEO‑6M)** →
+  **WiFi/NTP** → ESP32 internal RTC (holdover). GPS is tried first (~10 s grace),
+  then WiFi/NTP; both set UTC, the crystal (~±20 ppm) carries time between syncs.
+- **WiFi is used only to fetch the time, then the radio is turned off.** A daily
+  background NTP refresh briefly powers it back on.
+- **WiFi provisioning:** when no time + no saved creds, an on-screen **QR** +
+  captive portal collects the home WiFi; creds are saved to NVS. Hold **BTN2**
+  to reopen setup anytime.
+- **Timezone is automatic over WiFi** (geo-IP offset lookup, saved to flash);
+  the fixed `TZ_POSIX` (`IST-5:30`) is only the pre-sync default. BLE phone TZ
+  comes in Phase 2.
 
 ---
 

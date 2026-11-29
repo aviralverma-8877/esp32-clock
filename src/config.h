@@ -31,5 +31,18 @@
 //  GPS is the reference; the ESP32 crystal carries time between syncs.
 #define RESYNC_INTERVAL_MS   (5UL * 60UL * 1000UL)   // every 5 minutes
 
+// ---- WiFi + NTP time sync ----------------------------------------------
+//  WiFi is used ONLY to fetch time, then the radio is turned off. Credentials
+//  are provisioned via an on-screen QR + captive portal and saved to flash.
+#define NTP_SERVER_1     "pool.ntp.org"
+#define NTP_SERVER_2     "time.google.com"
+#define WIFI_AP_PREFIX   "DeskClock-"            // SoftAP SSID prefix
+#define WIFI_CONNECT_MS  20000UL                 // per-attempt connect timeout
+#define WIFI_RETRY_MS    (60UL * 1000UL)         // retry WiFi this often when no time
+#define TIME_ACQUIRE_GRACE_MS  10000UL           // let GPS try first before WiFi/portal
+//  Periodic NTP refresh once we already have time (corrects drift/DST). The
+//  radio only comes on briefly for this. 0 disables background refresh.
+#define WIFI_RESYNC_MS   (24UL * 60UL * 60UL * 1000UL)
+
 // ---- Serial debug -------------------------------------------------------
 #define DEBUG_BAUD   115200

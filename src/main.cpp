@@ -8,6 +8,7 @@
 //    BTN1  short press : switch face (digital <-> analog)
 //    BTN1  long  press : digital -> seconds on/off ; analog -> second hand on/off
 //    BTN2  short press : toggle 12-hour (AM/PM) <-> 24-hour
+//    BTN2  long  press : open WiFi setup (save/update credentials) anytime
 //
 //  Display setup (ST7789, BGR order, MADCTL rewrite) mirrors the user's
 //  immich-esp-client project for the same board.
@@ -17,10 +18,12 @@
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <TinyGPSPlus.h>
+#include <qrcode.h>
 #include <time.h>
 #include <math.h>
 #include "pins.h"
 #include "config.h"
+#include "net_sync.h"
 
 // ---- Display (TFT_eSPI; pins + ST7789 driver come from platformio.ini) --
 TFT_eSPI tft = TFT_eSPI();
@@ -50,6 +53,7 @@ bool showSeconds    = SHOW_SECONDS;
 bool analogFace     = DEFAULT_FACE_ANALOG;
 bool showSecondHand = SHOW_SECOND_HAND;
 bool timeValid      = false;
+bool portalForced   = false;    // set by BTN2 long-press to (re)open WiFi setup
 unsigned long lastSyncMs    = 0;
 unsigned long lastDrawMs     = 0;
 unsigned long lastGpsCharMs  = 0;
@@ -147,7 +151,7 @@ void syncTimeFromGps() {
   setenv("TZ", "UTC0", 1); tzset();
   time_t epoch = mktime(&t);
   struct timeval tv = { epoch, 0 }; settimeofday(&tv, nullptr);
-  setenv("TZ", TZ_POSIX, 1); tzset();
+  setenv("TZ", net::tz().c_str(), 1); tzset();   // local zone (WiFi-learnt or default)
 
   timeValid = true; lastSyncMs = millis();
   Serial.printf("[SYNC] UTC %04d-%02d-%02d %02d:%02d:%02d  sats=%d\n",
@@ -281,6 +285,8 @@ void btnLong(Btn& b) {
   if (&b == &b1) {                                     // BTN1 long: seconds detail
     if (analogFace) { showSecondHand = !showSecondHand; pvAnalogKey = -1; }
     else            { showSeconds = !showSeconds; pvTime = ""; }
+  } else {                                             // BTN2 long: open WiFi setup
+    portalForced = true;
   }
 }
 
@@ -299,6 +305,123 @@ void serviceButton(Btn& b) {
 }
 
 // ============================================================================
+//  QR code + full-screen message / WiFi-setup screens
+// ============================================================================
+static int gQrCx, gQrTop, gQrMax, gQrDrawn;
+void drawQrCb(esp_qrcode_handle_t qr) {
+  int size = esp_qrcode_get_size(qr), quiet = 2;
+  int scale = max(1, gQrMax / (size + quiet * 2));
+  int px = (size + quiet * 2) * scale, x0 = gQrCx - px / 2;
+  tft.fillRect(x0, gQrTop, px, px, TFT_WHITE);
+  for (int y = 0; y < size; y++)
+    for (int x = 0; x < size; x++)
+      if (esp_qrcode_get_module(qr, x, y))
+        tft.fillRect(x0 + (x + quiet) * scale, gQrTop + (y + quiet) * scale, scale, scale, TFT_BLACK);
+  gQrDrawn = px;
+}
+void drawQr(const String& text, int cx, int top, int maxPx) {
+  gQrCx = cx; gQrTop = top; gQrMax = maxPx; gQrDrawn = 0;
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = drawQrCb; cfg.qrcode_ecc_level = ESP_QRCODE_ECC_MED;
+  esp_qrcode_generate(&cfg, text.c_str());
+}
+
+void drawMessage(const String& l1, const String& l2 = "") {
+  tft.fillScreen(COL_BG);
+  tft.setTextSize(1);                 // reset multiplier left by the big clock font
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(COL_TIME, COL_BG);
+  tft.drawString(l1, tft.width() / 2, tft.height() / 2 - (l2.length() ? 12 : 0), 4);
+  if (l2.length()) {
+    tft.setTextColor(COL_MUTED, COL_BG);
+    tft.drawString(l2, tft.width() / 2, tft.height() / 2 + 16, 2);
+  }
+  tft.setTextDatum(TL_DATUM);
+}
+
+// WiFi provisioning screen: QR to join the clock's hotspot + steps.
+void drawPortalScreen() {
+  tft.fillScreen(COL_BG);
+  tft.setTextSize(1);                 // reset multiplier left by the big clock font
+  // title across the top
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(COL_TIME, COL_BG);
+  tft.drawString("Set WiFi to sync time", tft.width() / 2, 6, 2);
+  // QR on the left
+  drawQr(net::qrPayload(), 66, 34, 140);          // centre x=66, top=34
+  // compact steps on the right (small font)
+  tft.setTextDatum(TL_DATUM);
+  const int x = 150; int y = 40;
+  tft.setTextColor(COL_DATE, COL_BG); tft.drawString("1  Scan the QR", x, y, 1); y += 16;
+  tft.setTextColor(COL_MUTED, COL_BG); tft.drawString("joins hotspot:", x + 10, y, 1); y += 12;
+  tft.setTextColor(COL_WARN, COL_BG); tft.drawString(net::apName(), x + 10, y, 1); y += 20;
+  tft.setTextColor(COL_DATE, COL_BG); tft.drawString("2  Open the page", x, y, 1); y += 16;
+  tft.drawString("3  Pick your WiFi", x, y, 1); y += 22;
+  tft.setTextColor(COL_MUTED, COL_BG);
+  tft.drawString("Syncs time, then", x, y, 1); y += 12;
+  tft.drawString("goes offline.", x, y, 1);
+  // AP address hint under the QR
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(COL_MUTED, COL_BG);
+  tft.drawString(net::portalIp(), 66, 182, 1);
+  tft.setTextDatum(TL_DATUM);
+}
+
+// ============================================================================
+//  Time acquisition: WiFi/NTP first, captive portal if needed, then offline.
+//  GPS (handled in loop) can satisfy this at any time too.
+// ============================================================================
+bool portalShown = false;
+unsigned long lastWifiTry = 0, lastWifiSync = 0, portalStartMs = 0;
+
+void openPortal(unsigned long nowMs) { net::startPortal(); portalShown = false; portalStartMs = nowMs; }
+
+void manageTime(unsigned long nowMs) {
+  // user-requested WiFi (re)setup, even when the time is already known
+  if (portalForced && !net::portalRunning()) openPortal(nowMs);
+
+  if (net::portalRunning()) {
+    if (!portalShown) { drawPortalScreen(); portalShown = true; }
+    if (net::credsJustSaved()) {                    // user submitted WiFi -> save + sync
+      net::stopPortal(); portalShown = false; portalForced = false;
+      drawMessage("Connecting WiFi", "setting the time");
+      if (net::syncOnce(WIFI_CONNECT_MS)) { timeValid = true; lastSyncMs = lastWifiSync = nowMs; }
+      else { drawMessage("WiFi failed", "re-scan to retry"); delay(1600); openPortal(nowMs); }
+      clearAll();
+      return;
+    }
+    // a forced setup auto-closes after 90 s if we already have the time
+    if (portalForced && timeValid && nowMs - portalStartMs > 90000UL) {
+      net::stopPortal(); portalForced = false; portalShown = false; clearAll();
+    }
+    return;
+  }
+
+  if (timeValid) {                                  // periodic background NTP refresh
+    if (WIFI_RESYNC_MS && net::haveCreds() && nowMs - lastWifiSync >= WIFI_RESYNC_MS) {
+      lastWifiSync = nowMs;
+      drawMessage("Refreshing time", "via WiFi");
+      if (net::syncOnce(WIFI_CONNECT_MS)) lastSyncMs = nowMs;
+      clearAll();
+    }
+    return;
+  }
+
+  // ---- no valid time yet ----
+  if (nowMs < TIME_ACQUIRE_GRACE_MS) return;        // give GPS a chance first
+  if (net::haveCreds()) {                           // try saved WiFi
+    if (lastWifiTry == 0 || nowMs - lastWifiTry >= WIFI_RETRY_MS) {
+      lastWifiTry = nowMs;
+      drawMessage("Connecting WiFi", "setting the time");
+      if (net::syncOnce(WIFI_CONNECT_MS)) { timeValid = true; lastSyncMs = lastWifiSync = nowMs; clearAll(); }
+      else openPortal(nowMs);                       // creds bad / AP gone -> provision
+    }
+  } else {
+    openPortal(nowMs);                              // first-run provisioning
+  }
+}
+
+// ============================================================================
 void setup() {
   Serial.begin(DEBUG_BAUD); delay(200);
   Serial.println("\n[BOOT] Smart Desk Clock — Phase 1 (GPS, ST7789, 2 faces)");
@@ -307,7 +430,7 @@ void setup() {
   pinMode(BTN1, INPUT); pinMode(BTN2, INPUT);
 
   GPSser.begin(GPS_BAUD, SERIAL_8N1, GPS_RX, GPS_TX);
-  setenv("TZ", TZ_POSIX, 1); tzset();
+  net::begin(TZ_POSIX);           // load saved WiFi creds + timezone, apply TZ
 
   tft.init();
   applyPanel(DISPLAY_ROTATION, PANEL_BGR, PANEL_INVERT);
@@ -325,13 +448,21 @@ void loop() {
   while (GPSser.available()) { gps.encode(GPSser.read()); lastGpsCharMs = millis(); }
   unsigned long nowMs = millis();
 
+  // GPS can set the time at any moment (free, no radio). Don't disturb a portal
+  // session's screen with a resync redraw.
   if (gps.time.isUpdated() && (!timeValid || nowMs - lastSyncMs >= RESYNC_INTERVAL_MS))
     syncTimeFromGps();
 
+  manageTime(nowMs);                 // WiFi/NTP acquisition + captive portal
+
+  if (net::portalRunning()) {        // setup screen is up; just service the portal
+    net::portalService();
+    digitalWrite(LED_USER, (nowMs / 300) % 2);
+    return;
+  }
+
   serviceButton(b1); serviceButton(b2);
-
   if (!timeValid) digitalWrite(LED_USER, (nowMs / 500) % 2);
-
   if (nowMs - lastDrawMs >= 200) { lastDrawMs = nowMs; render(); }
 
   static unsigned long lastWarn = 0;
