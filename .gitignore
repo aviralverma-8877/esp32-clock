@@ -1,7 +1,7 @@
 .pio/
 .vscode/
 *.bin
-*.elf
+!docs/firmware/*.bin
 .DS_Store
 **/.DS_Store
 

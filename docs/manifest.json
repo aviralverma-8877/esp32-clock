@@ -1,0 +1,16 @@
+{
+  "name": "Smart Desk Clock",
+  "version": "1.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        {
+          "path": "firmware/smart-desk-clock.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

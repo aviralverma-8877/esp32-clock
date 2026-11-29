@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Desk Clock Installer</title>
+<meta name="description" content="Flash the Smart Desk Clock firmware to an ESP32 GPS clock straight from Chrome or Edge.">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#151a23;--muted:#5d6678;--line:#e1e5ec;--accent:#0b7f9e;--accent-fg:#fff;--warn:#9a5b00;--code:#eef0f5}
+@media (prefers-color-scheme:dark){:root{--bg:#0c0e12;--card:#151922;--fg:#e8ebf1;--muted:#9aa3b5;--line:#262c39;--accent:#2bc2e3;--accent-fg:#06222b;--warn:#ffb74d;--code:#1d2230}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:32px 16px 48px}
+header{display:flex;gap:20px;align-items:center;margin-bottom:28px}
+header svg{flex:0 0 auto}
+h1{font-size:30px;line-height:1.2;margin:0}
+.tag{color:var(--muted);margin:6px 0 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:16px}
+h2{font-size:18px;margin:0 0 10px}
+p{margin:8px 0}
+ul{margin:8px 0;padding-left:22px}
+li{margin:6px 0}
+.install{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+.install .ver{color:var(--muted);font-size:14px}
+esp-web-install-button{--esp-tools-button-color:var(--accent);--esp-tools-button-text-color:var(--accent-fg);--esp-tools-button-border-radius:10px}
+.note{color:var(--warn)}
+code{background:var(--code);padding:1px 6px;border-radius:6px;font-size:14px}
+a{color:var(--accent)}
+.muted{color:var(--muted);font-size:14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
+td:first-child{white-space:nowrap;color:var(--muted);width:1%}
+footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg width="68" height="68" viewBox="0 0 68 68" aria-hidden="true">
+    <circle cx="34" cy="34" r="31" fill="none" stroke="var(--accent)" stroke-width="4"/>
+    <line x1="34" y1="34" x2="34" y2="16" stroke="var(--fg)" stroke-width="4" stroke-linecap="round"/>
+    <line x1="34" y1="34" x2="47" y2="40" stroke="var(--fg)" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="34" cy="34" r="3" fill="var(--accent)"/>
+  </svg>
+  <div>
+    <h1>Smart Desk Clock</h1>
+    <p class="tag">An ESP32 desk clock that sets its time from GPS, with digital and analog faces.</p>
+  </div>
+</header>
+
+<section>
+  <h2>Install</h2>
+  <div class="install">
+    <esp-web-install-button manifest="./manifest.json">
+      <span slot="unsupported" class="note">Your browser can't talk to USB devices. Open this page in Chrome or Edge on a computer.</span>
+      <span slot="not-allowed" class="note">Web Serial needs a secure page: open this site over https.</span>
+    </esp-web-install-button>
+    <span class="ver" id="ver"></span>
+  </div>
+  <p class="muted">Plug the clock in over USB-C, press <b>Connect</b>, pick the serial port (usually "USB-SERIAL CH340") and choose <b>Install</b>. Erasing the device on first install is recommended.</p>
+</section>
+
+<section>
+  <h2>Before you start</h2>
+  <ul>
+    <li><b>Hardware:</b> the ESP32 RJ9 Adapter board (ESP32-WROOM-32, 4 MB flash) with a 240&times;320 ST7789 display and an ATK-NEO-6M GPS. Other ESP32 + ST7789 builds with the same wiring also work.</li>
+    <li><b>Browser:</b> Chrome or Edge on Windows, macOS, Linux or ChromeOS. Phones and Firefox/Safari can't flash.</li>
+    <li><b>Cable:</b> a USB-C cable that carries data, not a charge-only one.</li>
+    <li><b>Driver:</b> if no serial port shows up, install the <a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener">CH340 USB driver</a>.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>After installing</h2>
+  <ul>
+    <li>The screen shows <b>SYNCING</b> until the GPS gets the time. Place the GPS near a window or outdoors &mdash; the corner signal bars turn green as satellites are found (time appears within seconds to a couple of minutes).</li>
+    <li>Set your timezone before flashing by editing <code>TZ_POSIX</code> in <code>src/config.h</code> (default <code>IST-5:30</code> for India) and running <code>pio run -e release</code>.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Controls</h2>
+  <table>
+    <tr><td>BTN1</td><td>Switch face (digital &harr; analog). Hold ~1 s to toggle seconds / the second hand.</td></tr>
+    <tr><td>BTN2</td><td>Switch 12-hour (AM/PM) &harr; 24-hour.</td></tr>
+    <tr><td>GPS icon</td><td>Top-right corner: amber blinking = searching, green bars + number = satellite fix.</td></tr>
+    <tr><td>Updates</td><td>Run this installer again to flash a newer build.</td></tr>
+  </table>
+</section>
+
+<footer>
+  Source, roadmap and build instructions on
+  <a href="https://github.com/aviralverma-8877/esp32-clock">GitHub</a>.
+</footer>
+</main>
+<script>
+fetch('./manifest.json').then(r=>r.json()).then(m=>{document.getElementById('ver').textContent='Firmware '+m.version;}).catch(()=>{});
+</script>
+</body>
+</html>

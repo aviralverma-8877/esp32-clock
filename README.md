@@ -42,6 +42,12 @@ Transcribed from the project schematic — see [`src/pins.h`](src/pins.h).
 GPS is **RX-only on GPIO32**; ST7789 TFT/touch/SD share VSPI (18/23/19).
 TFT SPI pins + `TOUCH_CS` are set via TFT_eSPI build flags in `platformio.ini`.
 
+## Flash from your browser (no toolchain)
+
+Open **https://aviralverma-8877.github.io/esp32-clock/** in **Chrome or Edge**,
+plug the board in over USB-C, and click **Connect → Install**. Rebuild the web
+image with `pio run -e release` (outputs `docs/firmware/smart-desk-clock.bin`).
+
 ## Build & flash (PlatformIO)
 
 ```bash
