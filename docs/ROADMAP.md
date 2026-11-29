@@ -1,0 +1,116 @@
+# Smart Desk Clock — Plan & Roadmap
+
+A desk clock on the existing **"ESP32 RJ9 Adapter"** board that keeps accurate
+time and (from Phase 2) mirrors **Android phone notifications**. **Bluetooth
+(BLE) is the primary phone link; Wi‑Fi is used only for features that need it.**
+
+---
+
+## 1. Hardware (this build)
+
+| Part | Role |
+|---|---|
+| ESP32‑WROOM‑32‑N4 (ESP32‑D0WD‑V3) | BLE + Wi‑Fi, dual‑core, 4 MB flash, no PSRAM |
+| ST7789 3.2" 240×320 SPI, touch (XPT2046) + microSD | Display (run **landscape** 320×240) |
+| ATK‑NEO‑6M GPS | UTC time + location; **UART RX‑only on GPIO32** |
+| 2 buttons (GPIO39/36), 1 user LED (GPIO2) | Input + status |
+| USB‑C + CH340G | Power + flashing |
+| GY‑87, MAX3232/RJ9 | **Not used** (future / unused) |
+
+Pin map transcribed from the schematic — see [`src/pins.h`](../src/pins.h).
+Display driver config mirrors the `immich-esp-client` project for the same board
+(ST7789, BGR colour order) — see `platformio.ini` build flags.
+
+### Hardware notes / limits
+- **No battery‑backed RTC (no DS3231).** Timekeeping = GPS → ESP32 internal RTC
+  holdover; after a power cut the clock re‑syncs from GPS in seconds.
+- **No PPS** (GPS RX‑only) → time accuracy ~±0.5 s (invisible on a clock).
+- **TFT backlight is hardwired on** (not on a GPIO) → night "dimming" is
+  software‑drawn, not true backlight PWM.
+- **No buzzer/speaker** → alerts are visual (screen + LED) unless a buzzer is
+  added to a spare GPIO later.
+
+---
+
+## 2. Timekeeping design
+
+- **Sources, in priority:** BLE phone time (Phase 2) → **GPS (NEO‑6M, primary)**
+  → ESP32 internal RTC (holdover). NTP over Wi‑Fi is an optional later fallback.
+- GPS sets the system clock on first fix, then re‑syncs every 5 min; the ESP32
+  crystal (~±20 ppm) carries time between syncs.
+- **Timezone:** fixed POSIX string (`IST-5:30` default) today. **Automatic TZ**
+  comes in Phase 2 from the phone (knows its zone + DST). An optional Wi‑Fi
+  lat/lon→timezone lookup is a possible fallback.
+
+---
+
+## 3. Current status — Phase 1 ✅ (done)
+
+Standalone GPS clock, no phone required:
+- GPS time → internal RTC, auto re‑sync, boot "syncing" UX.
+- **Two faces:** full‑screen **digital** and **analog** (hands drawn into an
+  off‑screen sprite, flicker‑free). AM/PM on its own row (no overlap).
+- Small **GPS signal‑bar icon**, top‑right (amber blink = searching, green +
+  sat count = fix).
+- **Buttons:** BTN1 short = switch face · BTN1 long = seconds / second‑hand
+  toggle · BTN2 = 12‑hour (AM/PM) ⇄ 24‑hour.
+- GPS diagnostic tool: [`src/diag/gps_probe.cpp`](../src/diag/gps_probe.cpp)
+  (`pio run -e gps-probe -t upload`).
+
+---
+
+## 4. Roadmap
+
+### Phase 2 — BLE + Android notifications (next)
+The first interactive feature; two codebases.
+
+**Firmware (ESP32):**
+- Bring up **BLE (NimBLE)**; define a **custom versioned GATT service**:
+  characteristics for notification push (app, title, body), time/timezone set,
+  and a control/ack channel.
+- Notification UI: banner overlay + a scrollable list screen; dismiss via
+  button/touch; LED (and buzzer, if added) alert.
+- Connection manager so BLE coexists with the clock faces and the analog
+  sprite (watch DRAM — no PSRAM on this module).
+- Accept **time + timezone from the phone** → automatic TZ.
+
+**Android companion app:**
+- `NotificationListenerService` → forward notifications to the ESP32 over BLE.
+- Pairing/bonding, per‑app allow/block list, send time/timezone.
+- Cross‑platform‑friendly (Flutter) or native Kotlin — decision pending.
+
+**Milestone order:** (1) firmware GATT service testable from a generic BLE app
+(e.g. nRF Connect) → (2) Android app forwarding real notifications.
+
+### Phase 3 — polish & persistence
+- Persist preferences (face, 12/24h, seconds) to **NVS flash**.
+- Touch UI (XPT2046 on GPIO13/14 already wired), settings screen.
+- Alarms/timers (needs a buzzer for audio), night auto‑dim schedule.
+- Optional **Wi‑Fi**: NTP fallback, OTA updates, web config portal.
+
+### Phase 4+ — stretch (from the original brief)
+- Calendar / next‑event display (via companion app or Wi‑Fi).
+- Background / photo sync to the microSD (Wi‑Fi; BLE too slow for images).
+- Weather (phone‑pushed or Wi‑Fi API by GPS location), sunrise/sunset.
+- Media "now playing" + find‑my‑phone, DND sync.
+- Sensors (GY‑87: temp/pressure, tap gestures) — **future board build**.
+
+---
+
+## 5. Open decisions
+1. **Android app stack:** Flutter (cross‑platform later) vs native Kotlin.
+2. **Add a buzzer** (spare GPIO) for audible alerts/alarms? Recommended.
+3. **Persist settings** to NVS now or in Phase 3.
+
+---
+
+## 6. Build & flash
+
+```bash
+pio run -e esp32dev            # build clock
+pio run -e esp32dev -t upload  # flash
+pio device monitor            # serial @115200
+pio run -e gps-probe -t upload # flash the GPS diagnostic instead
+```
+
+Timezone: edit `TZ_POSIX` in [`src/config.h`](../src/config.h) (default `IST-5:30`).

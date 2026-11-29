@@ -1,0 +1,9 @@
+.pio/
+.vscode/
+*.bin
+*.elf
+.DS_Store
+**/.DS_Store
+
+# EasyEDA hardware design (large binaries, kept out of git)
+ESP32-EasyEDA/
