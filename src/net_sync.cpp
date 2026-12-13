@@ -32,7 +32,8 @@ bool portalHasRadio = false;         // false while the portal waits for the rad
 bool credsFlag = false;
 String gApName;
 volatile uint8_t lastDiscReason = 0;  // last STA disconnect reason (WiFi event task)
-String gLastErr;                     // why the last connect / sync failed
+char connErr[64] = "";               // last connectSta failure (written under the radio lock)
+char syncErr[64] = "";               // last syncOnce failure (loop task only)
 
 // A short, user-facing reason for a failed connect.
 String connectError(uint8_t reason) {
@@ -375,8 +376,8 @@ bool connectSta(uint32_t timeoutMs) {
   WiFi.begin(gSsid.c_str(), gPass.c_str());
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs && !preempt) delay(100);
   if (WiFi.status() != WL_CONNECTED) {
-    gLastErr = preempt ? String("interrupted") : connectError(lastDiscReason);
-    Serial.printf("[net] WiFi connect FAILED: %s (status %d, reason %u)\n", gLastErr.c_str(),
+    strlcpy(connErr, preempt ? "interrupted" : connectError(lastDiscReason).c_str(), sizeof(connErr));
+    Serial.printf("[net] WiFi connect FAILED: %s (status %d, reason %u)\n", connErr,
                   (int)WiFi.status(), (unsigned)lastDiscReason);
     radioOff();
     return false;
@@ -386,10 +387,14 @@ bool connectSta(uint32_t timeoutMs) {
 }
 
 bool syncOnce(uint32_t timeoutMs) {
-  if (!haveCreds()) { gLastErr = "no WiFi saved"; return false; }
-  if (!lockRadio(15000)) { gLastErr = "radio busy, try again"; return false; }
+  if (!haveCreds()) { strlcpy(syncErr, "no WiFi saved", sizeof(syncErr)); return false; }
+  if (!lockRadio(15000)) { strlcpy(syncErr, "radio busy, try again", sizeof(syncErr)); return false; }
   const uint32_t t0 = millis();
-  if (!connectSta(timeoutMs)) { unlockRadio(); return false; }
+  if (!connectSta(timeoutMs)) {
+    strlcpy(syncErr, connErr, sizeof(syncErr));    // still holding the lock
+    unlockRadio();
+    return false;
+  }
 
   // Wait for an actual SNTP reply, not just "clock looks plausible": when the
   // time is already known (GPS or an earlier sync) that check would pass at
@@ -401,7 +406,10 @@ bool syncOnce(uint32_t timeoutMs) {
   bool ok = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
 
   if (ok) fetchTimezone();                          // may refine gTz
-  else { gLastErr = "connected, but no internet (time server did not answer)"; Serial.println("[net] NTP timed out"); }
+  else {
+    strlcpy(syncErr, "connected, but no internet (time server did not answer)", sizeof(syncErr));
+    Serial.println("[net] NTP timed out");
+  }
   applyTz();                                        // always undo configTime's TZ=UTC
 
   sntp_stop();
@@ -461,7 +469,7 @@ void portalService() {
 void portalRescan() { if (portalUp && portalHasRadio) startScan(); }
 bool credsJustSaved() { bool f = credsFlag; credsFlag = false; return f; }
 String savedSsid() { return gSsid; }
-String lastError() { return gLastErr; }
+String lastError() { return String(syncErr); }
 void forgetSettings() {
   gSsid = ""; gPass = "";
   prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("ical");

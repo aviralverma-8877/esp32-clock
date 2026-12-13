@@ -145,6 +145,9 @@ void fetch() {
   net::unlockRadio();
   lastOk = ok;
   Serial.printf("[cal] %s, WiFi OFF\n", msg);
+  xSemaphoreTake(dataMtx, portMAX_DELAY);
+  data.attempts++;
+  xSemaphoreGive(dataMtx);
   setStatus(msg, true);
 }
 

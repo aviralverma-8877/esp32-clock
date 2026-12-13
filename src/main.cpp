@@ -437,7 +437,8 @@ void closePortal() {
 
 // ---- USB setup -------------------------------------------------------------
 // The GitHub page (Web Serial) sends one command per line, starting with '@':
-//   @info                       -> @info fw=.. time=0/1 ssid=<pct> pass=0/1 cal=0/1 calst=<pct> portal=0/1
+//   @info                       -> @info fw=.. time=0/1 ssid=<pct> pass=0/1 cal=0/1 calst=<pct> calv=<n> portal=0/1
+//                                  (calv counts finished calendar downloads)
 //   @scan                       -> @net <rssi> <open> <ssid-pct> ... then @scan <n>
 //   @set ssid=..&pass=..&cal=..&calx=1   (values %-encoded; pass/cal optional)
 //                               -> @saved cal=<note-pct>, then @sync ok | @sync fail <reason-pct>
@@ -450,10 +451,10 @@ void serialCmdInfo() {
 #else
   const char* fw = "dev";
 #endif
-  Serial.printf("@info fw=%s time=%d ssid=%s pass=%d cal=%d calst=%s portal=%d\n", fw, timeValid ? 1 : 0,
+  Serial.printf("@info fw=%s time=%d ssid=%s pass=%d cal=%d calst=%s calv=%u portal=%d\n", fw, timeValid ? 1 : 0,
                 net::pctEncode(net::savedSsid()).c_str(), net::havePass() ? 1 : 0,
                 net::hasCalendar() ? 1 : 0, net::pctEncode(String(s.status)).c_str(),
-                net::portalRunning() ? 1 : 0);
+                (unsigned)s.attempts, net::portalRunning() ? 1 : 0);
 }
 
 void serialCmdSet(const String& args) {
@@ -474,16 +475,21 @@ void serialCmdSet(const String& args) {
   if (!haveSsid) ssid = net::savedSsid();          // calendar-only change keeps WiFi
   ssid.trim();
   if (!ssid.length()) { Serial.println("@err no WiFi network given"); return; }
-  const String note = net::applySettings(ssid, pass, calUrl, calx);
-  Serial.printf("@saved cal=%s\n", net::pctEncode(note).c_str());
-
-  // Same as saving from the setup page: leave the portal, connect, set the time.
+  // Leave the portal first (it owns the radio), then hold the radio while the
+  // credentials change so a calendar download can't be using them.
   if (net::portalRunning()) net::stopPortal();
   portalShown = false; portalForced = false;
+  const bool locked = net::lockRadio(15000);
+  const String note = net::applySettings(ssid, pass, calUrl, calx);
+  if (locked) net::unlockRadio();
+  Serial.printf("@saved cal=%s\n", net::pctEncode(note).c_str());
+
+  // Same as saving from the setup page: connect, set the time.
   drawMessage("Connecting WiFi", "setting the time");
   const unsigned long nowMs = millis();
   const bool ok = net::syncOnce(WIFI_CONNECT_MS);
   if (ok) { timeValid = true; lastSyncMs = lastWifiSync = nowMs; }
+  if (ok && net::hasCalendar()) cal::refreshNow();  // WiFi may have been the problem: retry now
   if (ok) Serial.println("@sync ok");
   else Serial.printf("@sync fail %s\n", net::pctEncode(net::lastError()).c_str());
   if (!ok) { drawMessage("WiFi failed", net::lastError().substring(0, 26)); delay(2500); }
@@ -514,7 +520,10 @@ void manageTime(unsigned long nowMs) {
     if (net::credsJustSaved()) {                    // user submitted WiFi -> save + sync
       net::stopPortal(); portalShown = false; portalForced = false;
       drawMessage("Connecting WiFi", "setting the time");
-      if (net::syncOnce(WIFI_CONNECT_MS)) { timeValid = true; lastSyncMs = lastWifiSync = nowMs; }
+      if (net::syncOnce(WIFI_CONNECT_MS)) {
+        timeValid = true; lastSyncMs = lastWifiSync = nowMs;
+        if (net::hasCalendar()) cal::refreshNow();   // WiFi may have been the problem: retry now
+      }
       else { drawMessage("WiFi failed", "re-scan to retry"); delay(1600); openPortal(nowMs); }
       clearAll();
       return;
@@ -554,6 +563,7 @@ void manageTime(unsigned long nowMs) {
 
 // ============================================================================
 void setup() {
+  Serial.setRxBufferSize(1024);   // a USB-setup line (long password + calendar URL) fits
   Serial.begin(DEBUG_BAUD); delay(200);
 #ifdef FW_VERSION
   Serial.println("\n[BOOT] Smart Desk Clock fw " FW_VERSION);

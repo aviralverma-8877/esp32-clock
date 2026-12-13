@@ -55,7 +55,7 @@ bool   credsJustSaved();       // true once, right after the user submits creds
 // note on the calendar address ("saved", "removed", "unchanged", ...).
 String applySettings(const String& ssid, const String& pass, const String& cal, bool removeCal);
 String savedSsid();
-String lastError();                    // why the last connect / sync failed
+String lastError();                    // why the last syncOnce() failed (loop task)
 void   forgetSettings();               // clear saved WiFi + calendar
 bool   havePass();
 String pctEncode(const String& in);    // URL-style %XX encoding for serial lines

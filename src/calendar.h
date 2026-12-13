@@ -20,6 +20,7 @@ struct Snapshot {
   bool configured = false;   // a calendar URL is saved
   bool loaded = false;       // at least one download succeeded
   char status[40] = "";      // "Updated 14:05", "HTTP 404", "WiFi failed", ...
+  uint32_t attempts = 0;     // finished download attempts (lets USB setup wait for a new result)
   uint32_t version = 0;
 };
 
