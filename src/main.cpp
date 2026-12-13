@@ -1,71 +1,78 @@
 // ============================================================================
-//  Smart Desk Clock  —  Phase 1: standalone GPS clock
+//  Smart Desk Clock  —  GPS + WiFi/NTP clock
 //  Target: ESP32-WROOM-32 ("RJ9 Adapter" board)
 //  Display: ST7789 240x320 SPI panel (landscape) driven by TFT_eSPI
 //  GPS: ATK-NEO-6M (NMEA, RX-only on GPIO32)
 //
-//  Two clock faces (digital / analog), switched with a button.
-//    BTN1  short press : switch face (digital <-> analog)
+//  12 clock faces (6 digital, 6 analog — see faces_*.cpp), one button:
+//    BTN1  short press : next face style (name shown briefly at the bottom)
 //    BTN1  long  press : digital -> seconds on/off ; analog -> second hand on/off
 //    BTN2  short press : toggle 12-hour (AM/PM) <-> 24-hour
 //    BTN2  long  press : open WiFi setup (save/update credentials) anytime
+//    While the WiFi setup screen is up, any button press closes ("skips") it.
+//  Face + options are saved to flash and restored at boot.
 //
 //  Display setup (ST7789, BGR order, MADCTL rewrite) mirrors the user's
 //  immich-esp-client project for the same board.
 //
-//  Time model:  NEO-6M (UTC, primary)  ->  ESP32 internal RTC (holdover).
+//  Time model:  GPS (NEO-6M) first, WiFi/NTP fallback  ->  ESP32 internal RTC.
 // ============================================================================
 #include <Arduino.h>
 #include <TFT_eSPI.h>
 #include <TinyGPSPlus.h>
+#include <Preferences.h>
 #include <qrcode.h>
 #include <time.h>
-#include <math.h>
 #include "pins.h"
 #include "config.h"
+#include "display.h"
+#include "faces.h"
 #include "net_sync.h"
 
 // ---- Display (TFT_eSPI; pins + ST7789 driver come from platformio.ini) --
-TFT_eSPI tft = TFT_eSPI();
-
-// Off-screen sprite for the analog face (flicker-free). Allocated in setup().
-TFT_eSprite face = TFT_eSprite(&tft);
-const int  FACE_R = 104;                 // analog face radius (px)
-bool faceReady = false;
+TFT_eSPI    tft  = TFT_eSPI();
+TFT_eSprite face = TFT_eSprite(&tft);   // shared off-screen canvas for all faces
+bool        faceReady = false;
 
 // ---- GPS on UART1, RX-only ----------------------------------------------
 TinyGPSPlus gps;
 HardwareSerial GPSser(1);
 
-// ---- Colors (RGB565; panel BGR is fixed at MADCTL level in applyPanel) --
-#define COL_BG        TFT_BLACK
-#define COL_TIME      0x07FF            // cyan
-#define COL_TIME_DIM  0x03EF            // dim cyan (night)
-#define COL_DATE      TFT_WHITE
-#define COL_MUTED     0x8410            // grey
-#define COL_OK        0x07E0            // green
-#define COL_WARN      0xFD20            // amber
-#define COL_RED       0xF800            // second hand
-
-// ---- UI state -----------------------------------------------------------
+// ---- UI state (persisted in NVS namespace "ui") -------------------------
+Preferences uiPrefs;
+int  faceIdx        = 0;
 bool use24h         = USE_24H_DEFAULT;
 bool showSeconds    = SHOW_SECONDS;
-bool analogFace     = DEFAULT_FACE_ANALOG;
 bool showSecondHand = SHOW_SECOND_HAND;
+
 bool timeValid      = false;
 bool portalForced   = false;    // set by BTN2 long-press to (re)open WiFi setup
+void closePortal();             // defined with the time-acquisition logic below
 unsigned long lastSyncMs    = 0;
-unsigned long lastDrawMs     = 0;
-unsigned long lastGpsCharMs  = 0;
+unsigned long lastDrawMs    = 0;
+unsigned long lastGpsCharMs = 0;
 
-// previous-frame caches for dirty redraw (no flicker, no full framebuffer)
-String pvTime = "", pvAmPm = "", pvDate = "", pvDow = "";
-int pvIconState   = -1;                  // packed GPS-icon state
-int pvAnalogKey   = -1;                  // analog redraw key (sec or min)
+int pvIconState = -1;           // packed GPS-icon state (redraw on change)
 
-const char* DOW[] = {"SUN","MON","TUE","WED","THU","FRI","SAT"};
-const char* MON[] = {"JAN","FEB","MAR","APR","MAY","JUN",
-                     "JUL","AUG","SEP","OCT","NOV","DEC"};
+// Style-name toast in the bottom strip after switching faces.
+const unsigned long TOAST_MS = 1500;
+unsigned long toastUntil = 0;
+bool toastDrawn = false;
+
+void loadUiPrefs() {
+  uiPrefs.begin("ui", false);
+  faceIdx = uiPrefs.getInt("face", DEFAULT_FACE_ANALOG ? 6 : 0);
+  if (faceIdx < 0 || faceIdx >= faces::count()) faceIdx = 0;
+  use24h         = uiPrefs.getBool("h24",  USE_24H_DEFAULT);
+  showSeconds    = uiPrefs.getBool("secs", SHOW_SECONDS);
+  showSecondHand = uiPrefs.getBool("shand", SHOW_SECOND_HAND);
+}
+void saveUiPrefs() {            // putX only writes flash when the value changed
+  uiPrefs.putInt("face", faceIdx);
+  uiPrefs.putBool("h24", use24h);
+  uiPrefs.putBool("secs", showSeconds);
+  uiPrefs.putBool("shand", showSecondHand);
+}
 
 // ============================================================================
 //  Debounced buttons with long-press (active LOW, external pull-ups).
@@ -90,25 +97,6 @@ void applyPanel(uint8_t rotation, bool bgr, bool invert) {
 }
 
 bool isNight(const struct tm& lt) { return (lt.tm_hour >= 22 || lt.tm_hour < 7); }
-
-// ============================================================================
-//  Dirty-cell monospace text (GLCD 6x8 font scaled); repaints changed chars.
-// ============================================================================
-void drawMono(int16_t x, int16_t y, uint8_t size,
-              const String& s, String& prev, uint16_t fg, uint16_t bg) {
-  const int16_t cw = 6 * size, ch = 8 * size;
-  tft.setTextSize(size); tft.setTextWrap(false); tft.setTextFont(1);
-  size_t n = s.length();
-  for (size_t i = 0; i < n; i++) {
-    if (i < prev.length() && prev[i] == s[i]) continue;
-    int16_t cx = x + (int16_t)i * cw;
-    tft.fillRect(cx, y, cw, ch, bg);
-    tft.setCursor(cx, y); tft.setTextColor(fg, bg); tft.print(s[i]);
-  }
-  for (size_t i = n; i < prev.length(); i++)
-    tft.fillRect(x + (int16_t)i * cw, y, cw, ch, bg);
-  prev = s;
-}
 
 // ============================================================================
 //  GPS signal-bar icon (top-right corner). Redrawn only on state change.
@@ -162,129 +150,60 @@ void syncTimeFromGps() {
 }
 
 // ============================================================================
-//  Analog face — drawn into `face` sprite (or straight to tft as a fallback).
-//  A clock "hand" is a tapered triangle; the second hand is a thin line.
-// ============================================================================
-void hand(TFT_eSPI& g, int cx, int cy, float ang, int len, int baseW, uint16_t col) {
-  float s = sinf(ang), c = cosf(ang);          // 12 o'clock = up
-  int ex = cx + (int)(len * s), ey = cy - (int)(len * c);
-  int bx1 = cx + (int)(baseW * 0.5f * c), by1 = cy + (int)(baseW * 0.5f * s);
-  int bx2 = cx - (int)(baseW * 0.5f * c), by2 = cy - (int)(baseW * 0.5f * s);
-  g.fillTriangle(ex, ey, bx1, by1, bx2, by2, col);
-}
-
-void drawFace(TFT_eSPI& g, int cx, int cy, const struct tm& lt) {
-  g.drawCircle(cx, cy, FACE_R - 1, COL_MUTED);
-  g.drawCircle(cx, cy, FACE_R - 2, COL_MUTED);
-  for (int i = 0; i < 12; i++) {                // hour ticks
-    float a = i * 30 * DEG_TO_RAD;
-    int ro = FACE_R - 5, ri = (i % 3 == 0) ? FACE_R - 17 : FACE_R - 10;
-    uint16_t c = (i % 3 == 0) ? COL_DATE : COL_MUTED;
-    int w = (i % 3 == 0) ? 3 : 1;
-    for (int o = 0; o < w; o++)
-      g.drawLine(cx + ri * sinf(a) + o - w/2, cy - ri * cosf(a),
-                 cx + ro * sinf(a) + o - w/2, cy - ro * cosf(a), c);
-  }
-  float sa = lt.tm_sec * 6 * DEG_TO_RAD;
-  float ma = (lt.tm_min * 6 + lt.tm_sec * 0.1f) * DEG_TO_RAD;
-  float ha = ((lt.tm_hour % 12) * 30 + lt.tm_min * 0.5f) * DEG_TO_RAD;
-  uint16_t hcol = isNight(lt) ? COL_TIME_DIM : COL_TIME;
-
-  hand(g, cx, cy, ha, (int)(FACE_R * 0.52f), 9, hcol);      // hour
-  hand(g, cx, cy, ma, (int)(FACE_R * 0.76f), 6, COL_DATE);  // minute
-  if (showSecondHand) {
-    g.drawLine(cx, cy, cx + (int)(FACE_R * 0.9f * sinf(sa)),
-               cy - (int)(FACE_R * 0.9f * cosf(sa)), COL_RED);
-  }
-  g.fillCircle(cx, cy, 5, COL_DATE);
-  g.fillCircle(cx, cy, 2, COL_BG);
-}
-
-void renderAnalog(const struct tm& lt) {
-  int key = showSecondHand ? lt.tm_sec : lt.tm_min;
-  if (key == pvAnalogKey) return;              // nothing moved
-  pvAnalogKey = key;
-
-  const int sx = tft.width() / 2, sy = tft.height() / 2;
-  if (faceReady) {
-    face.fillSprite(COL_BG);
-    drawFace(face, FACE_R, FACE_R, lt);
-    face.pushSprite(sx - FACE_R, sy - FACE_R);
-  } else {
-    tft.fillCircle(sx, sy, FACE_R, COL_BG);    // fallback: erase + redraw
-    drawFace(tft, sx, sy, lt);
-  }
-}
-
-// ============================================================================
-//  Digital face — big centred time, weekday + date below.
-// ============================================================================
-void renderDigital(const struct tm& lt) {
-  const uint16_t tcol = (timeValid && isNight(lt)) ? COL_TIME_DIM : COL_TIME;
-
-  char buf[16]; String tstr, ampm = "";
-  if (!timeValid) {
-    tstr = showSeconds ? "--:--:--" : "--:--";
-  } else {
-    int h = lt.tm_hour;
-    if (!use24h) { ampm = (h >= 12) ? "PM" : "AM"; h %= 12; if (h == 0) h = 12; }
-    if (showSeconds) snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, lt.tm_min, lt.tm_sec);
-    else             snprintf(buf, sizeof(buf), "%02d:%02d", h, lt.tm_min);
-    tstr = buf;
-  }
-  const uint8_t tsize = showSeconds ? 6 : 7;
-  const int16_t ty = showSeconds ? 70 : 64;
-  int16_t tw = tstr.length() * 6 * tsize, tx = (tft.width() - tw) / 2;
-  if (tstr.length() != pvTime.length()) {       // geometry changed -> clear band
-    tft.fillRect(0, 56, tft.width(), 92, COL_BG);   // covers time + AM/PM row
-    pvTime = ""; pvAmPm = "";
-  }
-  drawMono(tx, ty, tsize, tstr, pvTime, tcol, COL_BG);
-
-  // AM/PM tucked on its own row just under the right end of the time,
-  // so it never overlaps the seconds digits.
-  if (ampm != pvAmPm) {
-    const int apW = 24, apY = ty + 8 * tsize + 2;
-    const int apX = tx + (int)tstr.length() * 6 * tsize - apW;
-    tft.fillRect(apX - 2, apY - 2, apW + 8, 20, COL_BG);
-    if (ampm.length()) {
-      tft.setTextFont(1); tft.setTextSize(2); tft.setTextColor(COL_MUTED, COL_BG);
-      tft.setCursor(apX, apY); tft.print(ampm);
-    }
-    pvAmPm = ampm;
-  }
-
-  String dow = timeValid ? DOW[lt.tm_wday] : "";
-  String date = ""; char db[20];
-  if (timeValid) { snprintf(db, sizeof(db), "%02d %s %04d", lt.tm_mday, MON[lt.tm_mon], lt.tm_year + 1900); date = db; }
-  drawMono((tft.width() - (int)dow.length() * 18) / 2, 150, 3, dow, pvDow, COL_WARN, COL_BG);
-  drawMono((tft.width() - (int)date.length() * 18) / 2, 190, 3, date, pvDate, COL_DATE, COL_BG);
-}
-
-// ============================================================================
 void clearAll() {
   tft.fillScreen(COL_BG);
-  pvTime = pvAmPm = pvDate = pvDow = "";
-  pvIconState = -1; pvAnalogKey = -1;
+  pvIconState = -1;
+  toastDrawn = false;
+  faces::reset();
+}
+
+void showToast() { toastUntil = millis() + TOAST_MS; toastDrawn = false; }
+
+void serviceToast() {
+  if (!toastUntil) return;
+  if ((long)(millis() - toastUntil) >= 0) {           // expired: clear the strip
+    tft.fillRect(0, TOAST_Y, tft.width(), tft.height() - TOAST_Y, COL_BG);
+    toastUntil = 0; toastDrawn = false;
+    return;
+  }
+  if (toastDrawn) return;
+  toastDrawn = true;
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%s  %s   %d/%d", faces::name(faceIdx),
+           faces::isAnalog(faceIdx) ? "analog" : "digital", faceIdx + 1, faces::count());
+  tft.fillRect(0, TOAST_Y, tft.width(), tft.height() - TOAST_Y, COL_BG);
+  tft.setTextSize(1); tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(COL_MUTED, COL_BG);
+  tft.drawString(buf, tft.width() / 2, TOAST_Y, 2);
+  tft.setTextDatum(TL_DATUM);
 }
 
 void render() {
   time_t now = time(nullptr); struct tm lt; localtime_r(&now, &lt);
-  if (analogFace) renderAnalog(lt);
-  else            renderDigital(lt);
+  ClockState st{timeValid, use24h, showSeconds, showSecondHand, timeValid && isNight(lt)};
+  faces::render(faceIdx, lt, st);
   int sats = gps.satellites.isValid() ? gps.satellites.value() : 0;
   drawGpsIcon(timeValid, sats, (millis() / 500) % 2);
+  serviceToast();
 }
 
 // ============================================================================
 void btnShort(Btn& b) {
-  if (&b == &b1) { analogFace = !analogFace; clearAll(); render(); }   // switch face
-  else { use24h = !use24h; if (!analogFace) { pvTime = pvAmPm = ""; } } // BTN2: 12/24h
+  if (net::portalRunning()) { closePortal(); return; }                 // skip setup
+  if (&b == &b1) {                                                     // next face style
+    faceIdx = (faceIdx + 1) % faces::count();
+    showToast();
+  } else {
+    use24h = !use24h;                                                  // BTN2: 12/24h
+  }
+  saveUiPrefs(); clearAll(); render();
 }
 void btnLong(Btn& b) {
+  if (net::portalRunning()) { closePortal(); return; }                 // skip setup
   if (&b == &b1) {                                     // BTN1 long: seconds detail
-    if (analogFace) { showSecondHand = !showSecondHand; pvAnalogKey = -1; }
-    else            { showSeconds = !showSeconds; pvTime = ""; }
+    if (faces::isAnalog(faceIdx)) showSecondHand = !showSecondHand;
+    else                          showSeconds    = !showSeconds;
+    saveUiPrefs(); clearAll(); render();
   } else {                                             // BTN2 long: open WiFi setup
     portalForced = true;
   }
@@ -359,7 +278,9 @@ void drawPortalScreen() {
   tft.drawString("3  Pick your WiFi", x, y, 1); y += 22;
   tft.setTextColor(COL_MUTED, COL_BG);
   tft.drawString("Syncs time, then", x, y, 1); y += 12;
-  tft.drawString("goes offline.", x, y, 1);
+  tft.drawString("goes offline.", x, y, 1); y += 22;
+  tft.setTextColor(COL_DATE, COL_BG);
+  tft.drawString("Any button: skip", x, y, 1);
   // AP address hint under the QR
   tft.setTextDatum(TC_DATUM);
   tft.setTextColor(COL_MUTED, COL_BG);
@@ -368,19 +289,35 @@ void drawPortalScreen() {
 }
 
 // ============================================================================
-//  Time acquisition: WiFi/NTP first, captive portal if needed, then offline.
-//  GPS (handled in loop) can satisfy this at any time too.
+//  Time acquisition: GPS gets a head start (handled in loop, can set the time
+//  at any moment), then saved WiFi/NTP, then the captive portal if needed.
 // ============================================================================
 bool portalShown = false;
 unsigned long lastWifiTry = 0, lastWifiSync = 0, portalStartMs = 0;
+unsigned long portalSkippedMs = 0;      // when the user last skipped setup (0 = never)
 
 void openPortal(unsigned long nowMs) { net::startPortal(); portalShown = false; portalStartMs = nowMs; }
+
+// Close the setup portal and go back to the clock. If the user skipped it,
+// don't nag again for PORTAL_SNOOZE_MS (GPS may still deliver the time).
+void closePortal() {
+  net::stopPortal();
+  portalShown = false; portalForced = false;
+  portalSkippedMs = millis() | 1;       // |1 keeps it non-zero
+  clearAll();
+}
 
 void manageTime(unsigned long nowMs) {
   // user-requested WiFi (re)setup, even when the time is already known
   if (portalForced && !net::portalRunning()) openPortal(nowMs);
 
   if (net::portalRunning()) {
+    // GPS delivered the time while the automatic (first-run / no-time) portal
+    // was up: no reason to keep waiting for WiFi, go back to the clock.
+    if (timeValid && !portalForced) {
+      net::stopPortal(); portalShown = false; clearAll();
+      return;
+    }
     if (!portalShown) { drawPortalScreen(); portalShown = true; }
     if (net::credsJustSaved()) {                    // user submitted WiFi -> save + sync
       net::stopPortal(); portalShown = false; portalForced = false;
@@ -409,6 +346,7 @@ void manageTime(unsigned long nowMs) {
 
   // ---- no valid time yet ----
   if (nowMs < TIME_ACQUIRE_GRACE_MS) return;        // give GPS a chance first
+  if (portalSkippedMs && nowMs - portalSkippedMs < PORTAL_SNOOZE_MS) return;  // user said skip
   if (net::haveCreds()) {                           // try saved WiFi
     if (lastWifiTry == 0 || nowMs - lastWifiTry >= WIFI_RETRY_MS) {
       lastWifiTry = nowMs;
@@ -424,20 +362,26 @@ void manageTime(unsigned long nowMs) {
 // ============================================================================
 void setup() {
   Serial.begin(DEBUG_BAUD); delay(200);
-  Serial.println("\n[BOOT] Smart Desk Clock — Phase 1 (GPS, ST7789, 2 faces)");
+#ifdef FW_VERSION
+  Serial.println("\n[BOOT] Smart Desk Clock fw " FW_VERSION);
+#else
+  Serial.println("\n[BOOT] Smart Desk Clock (dev build)");
+#endif
 
   pinMode(LED_USER, OUTPUT); digitalWrite(LED_USER, LOW);
   pinMode(BTN1, INPUT); pinMode(BTN2, INPUT);
 
   GPSser.begin(GPS_BAUD, SERIAL_8N1, GPS_RX, GPS_TX);
   net::begin(TZ_POSIX);           // load saved WiFi creds + timezone, apply TZ
+  loadUiPrefs();                  // face + 12/24h + seconds options
 
   tft.init();
   applyPanel(DISPLAY_ROTATION, PANEL_BGR, PANEL_INVERT);
 
   face.setColorDepth(16);
-  faceReady = (face.createSprite(2 * FACE_R + 1, 2 * FACE_R + 1) != nullptr);
-  Serial.printf("[BOOT] analog sprite %s\n", faceReady ? "ready" : "FAILED (direct draw)");
+  faceReady = (face.createSprite(CANVAS, CANVAS) != nullptr);
+  Serial.printf("[BOOT] canvas sprite %s, face %d (%s)\n",
+                faceReady ? "ready" : "FAILED (direct draw)", faceIdx, faces::name(faceIdx));
 
   clearAll(); render();
   Serial.printf("[BOOT] display %dx%d, waiting for GPS NMEA on GPIO%d...\n",
@@ -454,6 +398,16 @@ void loop() {
     syncTimeFromGps();
 
   manageTime(nowMs);                 // WiFi/NTP acquisition + captive portal
+  serviceButton(b1); serviceButton(b2);   // also live on the setup screen (skip)
+
+  // Serial shortcuts mirroring the buttons (handy for testing over USB):
+  //   f = next face (BTN1 short)  s = seconds toggle (BTN1 long)  h = 12/24h (BTN2)
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == 'f')      { btnShort(b1); Serial.printf("[UI] face %d: %s\n", faceIdx, faces::name(faceIdx)); }
+    else if (c == 's') btnLong(b1);
+    else if (c == 'h') btnShort(b2);
+  }
 
   if (net::portalRunning()) {        // setup screen is up; just service the portal
     net::portalService();
@@ -461,7 +415,6 @@ void loop() {
     return;
   }
 
-  serviceButton(b1); serviceButton(b2);
   if (!timeValid) digitalWrite(LED_USER, (nowMs / 500) % 2);
   if (nowMs - lastDrawMs >= 200) { lastDrawMs = nowMs; render(); }
 

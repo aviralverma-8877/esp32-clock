@@ -23,7 +23,7 @@
 #define PANEL_INVERT      false   // this board does NOT need display inversion
 
 // ---- Clock face ---------------------------------------------------------
-#define DEFAULT_FACE_ANALOG   false   // false = digital on boot, true = analog
+#define DEFAULT_FACE_ANALOG   false   // first boot only (then the last face is remembered)
 #define SHOW_SECOND_HAND      true    // analog: draw the red second hand
 
 // ---- Time sync ----------------------------------------------------------
@@ -39,7 +39,8 @@
 #define WIFI_AP_PREFIX   "DeskClock-"            // SoftAP SSID prefix
 #define WIFI_CONNECT_MS  20000UL                 // per-attempt connect timeout
 #define WIFI_RETRY_MS    (60UL * 1000UL)         // retry WiFi this often when no time
-#define TIME_ACQUIRE_GRACE_MS  10000UL           // let GPS try first before WiFi/portal
+#define TIME_ACQUIRE_GRACE_MS  45000UL           // let GPS try first (NEO-6M cold TTFF ~30 s)
+#define PORTAL_SNOOZE_MS (5UL * 60UL * 1000UL)   // after "skip", wait this long before reopening
 //  Periodic NTP refresh once we already have time (corrects drift/DST). The
 //  radio only comes on briefly for this. 0 disables background refresh.
 #define WIFI_RESYNC_MS   (24UL * 60UL * 60UL * 1000UL)

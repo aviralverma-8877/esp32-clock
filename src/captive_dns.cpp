@@ -7,6 +7,7 @@ namespace {
 constexpr uint16_t kPort = 53;
 constexpr size_t kMaxPacket = 512;
 constexpr uint16_t kTypeA = 1, kTypeAny = 255;
+constexpr size_t kAnswerLen = 16;  // compressed name + type/class/TTL/len + IPv4
 
 uint16_t rd16(const uint8_t* p) { return (p[0] << 8) | p[1]; }
 void wr16(uint8_t* p, uint16_t v) { p[0] = v >> 8, p[1] = v & 0xFF; }
@@ -39,6 +40,7 @@ size_t captiveDnsReply(const uint8_t* q, size_t n, const uint8_t ip[4], uint8_t*
   }
   if (i + 5 > n || q[i] != 0) return 0;
   const size_t qEnd = i + 5;  // terminating zero, QTYPE, QCLASS
+  if (qEnd + kAnswerLen > kMaxPacket) return 0;  // reply must fit in r[512]
   const uint16_t qtype = rd16(q + i + 1);
   const bool answer = qtype == kTypeA || qtype == kTypeAny;
 

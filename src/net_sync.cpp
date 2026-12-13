@@ -10,6 +10,7 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include <esp_sntp.h>
 #include <time.h>
 
 namespace net {
@@ -38,6 +39,24 @@ String posixFromOffset(long offsetSec) {
 }
 
 void applyTz() { setenv("TZ", gTz.c_str(), 1); tzset(); }
+
+// Escape text for HTML element content and single/double-quoted attributes.
+// SSIDs come from the air (nearby networks) and from the form, so never trust them.
+String htmlEscape(const String& in) {
+  String out; out.reserve(in.length() + 8);
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    switch (c) {
+      case '&':  out += "&amp;";  break;
+      case '<':  out += "&lt;";   break;
+      case '>':  out += "&gt;";   break;
+      case '"':  out += "&quot;"; break;
+      case '\'': out += "&#39;";  break;
+      default:   out += c;
+    }
+  }
+  return out;
+}
 
 // Ask a free geo-IP service for this connection's UTC offset + zone name.
 // Non-fatal: on failure we keep whatever TZ we already have.
@@ -83,7 +102,10 @@ void handleRoot() {
   String opts;
   int n = WiFi.scanComplete();
   if (n == -2) WiFi.scanNetworks(true);          // kick off async scan
-  for (int i = 0; i < n; i++) opts += "<option value='" + WiFi.SSID(i) + "'>";
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    if (ssid.length()) opts += "<option value='" + htmlEscape(ssid) + "'>";
+  }
   String p = pageHead("Clock WiFi setup");
   p += "<h1>Set up WiFi</h1>"
        "<p class=m>The clock uses WiFi only to get the time, then goes offline.</p>"
@@ -102,7 +124,7 @@ void handleSave() {
   prefs.putString("pass", gPass);
   credsFlag = true;
   String p = pageHead("Connecting");
-  p += "<h1>Saved</h1><p class=m>The clock is connecting to <b>" + gSsid +
+  p += "<h1>Saved</h1><p class=m>The clock is connecting to <b>" + htmlEscape(gSsid) +
        "</b> to set the time. You can close this page.</p></main>";
   server.send(200, "text/html", p);
 }
@@ -149,13 +171,20 @@ bool syncOnce(uint32_t timeoutMs) {
   }
   Serial.printf("[net] connected, IP %s — NTP...\n", WiFi.localIP().toString().c_str());
 
-  configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);     // UTC via SNTP
-  while (time(nullptr) < 1700000000 && millis() - t0 < timeoutMs) delay(100);
-  bool ok = time(nullptr) >= 1700000000;
+  // Wait for an actual SNTP reply, not just "clock looks plausible": when the
+  // time is already known (GPS or an earlier sync) that check would pass at
+  // once and the radio would go off before NTP ever answered.
+  sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
+  configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);     // UTC via SNTP (sets TZ=UTC!)
+  while (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED && millis() - t0 < timeoutMs)
+    delay(100);
+  bool ok = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
 
-  if (ok) { applyTz(); fetchTimezone(); applyTz(); }   // fetch may refine gTz
+  if (ok) fetchTimezone();                          // may refine gTz
   else Serial.println("[net] NTP timed out");
+  applyTz();                                        // always undo configTime's TZ=UTC
 
+  sntp_stop();
   radioOff();
   Serial.printf("[net] sync %s, WiFi OFF\n", ok ? "OK" : "FAILED");
   return ok;

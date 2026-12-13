@@ -35,13 +35,14 @@ Display driver config mirrors the `immich-esp-client` project for the same board
 ## 2. Timekeeping design
 
 - **Sources, in priority:** BLE phone time (Phase 2) → **GPS (NEO‑6M)** →
-  **WiFi/NTP** → ESP32 internal RTC (holdover). GPS is tried first (~10 s grace),
+  **WiFi/NTP** → ESP32 internal RTC (holdover). GPS is tried first (~45 s grace),
   then WiFi/NTP; both set UTC, the crystal (~±20 ppm) carries time between syncs.
 - **WiFi is used only to fetch the time, then the radio is turned off.** A daily
   background NTP refresh briefly powers it back on.
 - **WiFi provisioning:** when no time + no saved creds, an on-screen **QR** +
   captive portal collects the home WiFi; creds are saved to NVS. Hold **BTN2**
-  to reopen setup anytime.
+  to reopen setup anytime; any button skips it, and it closes by itself if GPS
+  delivers the time first.
 - **Timezone is automatic over WiFi** (geo-IP offset lookup, saved to flash);
   the fixed `TZ_POSIX` (`IST-5:30`) is only the pre-sync default. BLE phone TZ
   comes in Phase 2.
@@ -52,12 +53,15 @@ Display driver config mirrors the `immich-esp-client` project for the same board
 
 Standalone GPS clock, no phone required:
 - GPS time → internal RTC, auto re‑sync, boot "syncing" UX.
-- **Two faces:** full‑screen **digital** and **analog** (hands drawn into an
-  off‑screen sprite, flicker‑free). AM/PM on its own row (no overlap).
+- **12 faces** (`src/faces_*.cpp`), composed off‑screen (flicker‑free):
+  digital Block / Seven segment / Flip / Nixie / Binary / Words, analog
+  Classic / Roman / Numbers / Railway / Minimal / 24 hour. Face + options
+  persist in NVS.
 - Small **GPS signal‑bar icon**, top‑right (amber blink = searching, green +
   sat count = fix).
-- **Buttons:** BTN1 short = switch face · BTN1 long = seconds / second‑hand
-  toggle · BTN2 = 12‑hour (AM/PM) ⇄ 24‑hour.
+- **Buttons:** BTN1 short = next face style · BTN1 long = seconds /
+  second‑hand toggle · BTN2 short = 12‑hour (AM/PM) ⇄ 24‑hour · BTN2 long =
+  WiFi setup.
 - GPS diagnostic tool: [`src/diag/gps_probe.cpp`](../src/diag/gps_probe.cpp)
   (`pio run -e gps-probe -t upload`).
 
@@ -87,10 +91,9 @@ The first interactive feature; two codebases.
 (e.g. nRF Connect) → (2) Android app forwarding real notifications.
 
 ### Phase 3 — polish & persistence
-- Persist preferences (face, 12/24h, seconds) to **NVS flash**.
 - Touch UI (XPT2046 on GPIO13/14 already wired), settings screen.
 - Alarms/timers (needs a buzzer for audio), night auto‑dim schedule.
-- Optional **Wi‑Fi**: NTP fallback, OTA updates, web config portal.
+- **OTA updates** over Wi‑Fi.
 
 ### Phase 4+ — stretch (from the original brief)
 - Calendar / next‑event display (via companion app or Wi‑Fi).
@@ -104,7 +107,6 @@ The first interactive feature; two codebases.
 ## 5. Open decisions
 1. **Android app stack:** Flutter (cross‑platform later) vs native Kotlin.
 2. **Add a buzzer** (spare GPIO) for audible alerts/alarms? Recommended.
-3. **Persist settings** to NVS now or in Phase 3.
 
 ---
 

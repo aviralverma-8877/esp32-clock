@@ -45,7 +45,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
   </svg>
   <div>
     <h1>Smart Desk Clock</h1>
-    <p class="tag">An ESP32 desk clock that sets its time from GPS, with digital and analog faces.</p>
+    <p class="tag">An ESP32 desk clock that sets its time from GPS or WiFi, with 12 digital and analog clock faces.</p>
   </div>
 </header>
 
@@ -74,16 +74,18 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
 <section>
   <h2>After installing</h2>
   <ul>
-    <li>The screen shows <b>SYNCING</b> until the GPS gets the time. Place the GPS near a window or outdoors &mdash; the corner signal bars turn green as satellites are found (time appears within seconds to a couple of minutes).</li>
-    <li>Set your timezone before flashing by editing <code>TZ_POSIX</code> in <code>src/config.h</code> (default <code>IST-5:30</code> for India) and running <code>pio run -e release</code>.</li>
+    <li>The clock first tries GPS. Place the GPS near a window or outdoors &mdash; the corner signal bars turn green as satellites are found.</li>
+    <li>If GPS has no time after about 45 seconds, the clock shows a <b>QR code</b>. Scan it with your phone to join the clock's <code>DeskClock-XXXX</code> hotspot, then pick your home WiFi on the page that opens. The clock uses WiFi only to fetch the time, then turns the radio off. Press any button to skip this screen.</li>
+    <li>The timezone is set automatically over WiFi. Without WiFi the clock uses India time (<code>IST-5:30</code>); change <code>TZ_POSIX</code> in <code>src/config.h</code> and run <code>pio run -e release</code> for another default.</li>
   </ul>
 </section>
 
 <section>
   <h2>Controls</h2>
   <table>
-    <tr><td>BTN1</td><td>Switch face (digital &harr; analog). Hold ~1 s to toggle seconds / the second hand.</td></tr>
-    <tr><td>BTN2</td><td>Switch 12-hour (AM/PM) &harr; 24-hour.</td></tr>
+    <tr><td>BTN1</td><td>Next clock face. Digital: Block, Seven segment, Flip, Nixie, Binary, Words. Analog: Classic, Roman, Numbers, Railway, Minimal, 24 hour. Hold ~1 s to toggle seconds / the second hand.</td></tr>
+    <tr><td>BTN2</td><td>Switch 12-hour (AM/PM) &harr; 24-hour. Hold ~1 s to open WiFi setup.</td></tr>
+    <tr><td>Settings</td><td>The chosen face and options are remembered after a power cut.</td></tr>
     <tr><td>GPS icon</td><td>Top-right corner: amber blinking = searching, green bars + number = satellite fix.</td></tr>
     <tr><td>Updates</td><td>Run this installer again to flash a newer build.</td></tr>
   </table>

@@ -16,21 +16,31 @@ Standalone GPS clock. Reads NMEA from the NEO-6M, disciplines the ESP32
 internal RTC, and shows time / date / weekday on the TFT. No phone needed.
 
 - **Time sources:** GPS (NEO-6M, UTC) **and WiFi/NTP**, both → ESP32 internal
-  RTC holdover. GPS is tried first (free, no radio); if no time within ~10 s it
+  RTC holdover. GPS is tried first (free, no radio); if no time within ~45 s it
   falls back to WiFi/NTP. **WiFi is used only to fetch the time, then the radio
   is turned off** (timezone is fetched automatically, no manual TZ needed).
 - **WiFi setup:** when there's no time and no saved WiFi, the clock shows a
   **QR code** — scan it to join the clock's `DeskClock-XXXX` hotspot, then pick
   your home WiFi on the page that opens. Credentials + timezone are saved to
   flash. No battery-backed RTC, so after a power cut it re-syncs from GPS or
-  WiFi in seconds.
-- **Two clock faces:** full-screen **digital** and **analog** (hands rendered
-  into an off-screen sprite, flicker-free). A small GPS signal-bar icon sits in
-  the top-right corner (amber blink = searching, green bars + sat count = fix).
+  WiFi in seconds. If GPS gets the time while the setup screen is showing, the
+  clock closes it by itself; any button press also skips it.
+- **12 clock faces**, all drawn off-screen first so nothing flickers:
+  - *Digital:* Block · Seven segment (LED with faint unlit segments) · Flip
+    (split-flap cards) · Nixie (glowing tubes) · Binary (BCD) · Words (letter
+    grid word clock)
+  - *Analog:* Classic (date window) · Roman · Numbers · Railway (white dial, red
+    lollipop seconds) · Minimal · 24 hour (one turn a day, night/day band)
+
+  The chosen face and options are saved to flash. A small GPS signal-bar icon
+  sits in the top-right corner (amber blink = searching, green bars + sat count
+  = fix).
 - **Buttons:**
-  - **BTN1** short = switch face (digital ⇄ analog) · long-press = seconds
-    on/off (digital) / second hand on/off (analog)
-  - **BTN2** = toggle 12-hour (AM/PM) ⇄ 24-hour
+  - **BTN1** short = next face style (its name shows briefly at the bottom) ·
+    long-press = seconds on/off (digital) / second hand on/off (analog)
+  - **BTN2** short = toggle 12-hour (AM/PM) ⇄ 24-hour · long-press = open WiFi
+    setup
+  - Over USB serial: `f` = next face, `s` = seconds toggle, `h` = 12/24h
 - **LED (GPIO2):** slow blink while searching, short blink on each GPS sync.
 
 Full plan and phased roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md).
@@ -39,8 +49,7 @@ Full plan and phased roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 - **Phase 2:** BLE link to phone + Android companion app → notification mirror,
   time sync from phone.
-- **Phase 3:** polish — touch UI (pins 13/14 ready), microSD (pin 33), optional
-  Wi-Fi NTP/OTA.
+- **Phase 3:** polish — touch UI (pins 13/14 ready), microSD (pin 33), OTA.
 
 ## Hardware pin map
 
@@ -63,5 +72,6 @@ pio device monitor   # serial @ 115200
 ```
 
 Set your timezone in [`src/config.h`](src/config.h) (`TZ_POSIX`, default
-`IST-5:30`). Upload/monitor port is pinned to `/dev/cu.usbserial-10` in
-`platformio.ini` — change or comment out for auto-detect.
+`IST-5:30`; only used until WiFi learns the timezone). The serial port is
+auto-detected; to pin one, set `upload_port` / `monitor_port` in
+`platformio.ini`.
