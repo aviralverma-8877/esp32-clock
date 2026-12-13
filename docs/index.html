@@ -45,7 +45,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
   </svg>
   <div>
     <h1>Smart Desk Clock</h1>
-    <p class="tag">An ESP32 desk clock that sets its time from GPS or WiFi, with 12 digital and analog clock faces.</p>
+    <p class="tag">An ESP32 desk clock that sets its time from GPS or WiFi, with 12 clock faces and optional Google Calendar reminders.</p>
   </div>
 </header>
 
@@ -76,6 +76,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
   <ul>
     <li>The clock first tries GPS. Place the GPS near a window or outdoors &mdash; the corner signal bars turn green as satellites are found.</li>
     <li>If GPS has no time after about 45 seconds, the clock shows a <b>QR code</b>. Scan it with your phone to join the clock's <code>DeskClock-XXXX</code> hotspot, then pick your home WiFi on the page that opens. The clock uses WiFi only to fetch the time, then turns the radio off. Press any button to skip this screen.</li>
+    <li><b>Google Calendar (optional):</b> in Google Calendar open Settings &rarr; your calendar &rarr; <i>Integrate calendar</i> and copy the <b>Secret address in iCal format</b>. Hold BTN2 on the clock and paste it into the setup page. Press the BOOT button to switch between the clock and a clock + calendar screen; a reminder appears 10 minutes before each event. It downloads the calendar every 15 minutes. Keep the address private: anyone who has it can read your calendar.</li>
     <li>The timezone is set automatically over WiFi. Without WiFi the clock uses India time (<code>IST-5:30</code>); change <code>TZ_POSIX</code> in <code>src/config.h</code> and run <code>pio run -e release</code> for another default.</li>
   </ul>
 </section>
@@ -84,7 +85,9 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
   <h2>Controls</h2>
   <table>
     <tr><td>BTN1</td><td>Next clock face. Digital: Block, Seven segment, Flip, Nixie, Binary, Words. Analog: Classic, Roman, Numbers, Railway, Minimal, 24 hour. Hold ~1 s to toggle seconds / the second hand.</td></tr>
-    <tr><td>BTN2</td><td>Switch 12-hour (AM/PM) &harr; 24-hour. Hold ~1 s to open WiFi setup.</td></tr>
+    <tr><td>BTN2</td><td>Switch 12-hour (AM/PM) &harr; 24-hour. Hold ~1 s to open WiFi and calendar setup.</td></tr>
+    <tr><td>BOOT</td><td>Switch between the clock face and the clock + calendar screen.</td></tr>
+    <tr><td>Reminder</td><td>Any button closes a calendar reminder.</td></tr>
     <tr><td>Settings</td><td>The chosen face and options are remembered after a power cut.</td></tr>
     <tr><td>GPS icon</td><td>Top-right corner: amber blinking = searching, green bars + number = satellite fix.</td></tr>
     <tr><td>Updates</td><td>Run this installer again to flash a newer build.</td></tr>

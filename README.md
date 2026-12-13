@@ -35,12 +35,26 @@ internal RTC, and shows time / date / weekday on the TFT. No phone needed.
   The chosen face and options are saved to flash. A small GPS signal-bar icon
   sits in the top-right corner (amber blink = searching, green bars + sat count
   = fix).
+- **Google Calendar (optional):** paste your calendar's *secret address in
+  iCal format* into the WiFi setup page (hold **BTN2**). The faces keep
+  showing only the clock; then:
+  - the **BOOT** button switches to a **clock + calendar** screen (upcoming
+    events with full titles, wrapped over up to 3 lines) and back,
+  - a full-screen **reminder** appears 10 min before and at the start of each
+    event, with a fast-blinking LED (any button dismisses it).
+
+  WiFi comes on for a few seconds every 15 min to download the calendar, then
+  turns off. The address is stored only on the clock, but anyone who has it can
+  read your calendar. Recurring events, exceptions and time zones are handled
+  on the clock (`src/ical.cpp`); RRULEs using BYSETPOS/BYHOUR etc. are skipped.
 - **Buttons:**
   - **BTN1** short = next face style (its name shows briefly at the bottom) ·
     long-press = seconds on/off (digital) / second hand on/off (analog)
   - **BTN2** short = toggle 12-hour (AM/PM) ⇄ 24-hour · long-press = open WiFi
-    setup
-  - Over USB serial: `f` = next face, `s` = seconds toggle, `h` = 12/24h
+    / calendar setup
+  - **BOOT** = clock face ⇄ clock + calendar screen
+  - Over USB serial: `f` = next face, `s` = seconds toggle, `h` = 12/24h,
+    `a` = calendar screen, `w` = WiFi setup, `r` = refresh calendar
 - **LED (GPIO2):** slow blink while searching, short blink on each GPS sync.
 
 Full plan and phased roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md).
@@ -69,6 +83,14 @@ image with `pio run -e release` (outputs `docs/firmware/smart-desk-clock.bin`).
 pio run              # build
 pio run -t upload    # flash over the on-board CH340G (USB-C)
 pio device monitor   # serial @ 115200
+```
+
+Parser tests run on the PC (no board needed), e.g. with PlatformIO's MinGW:
+
+```bash
+G=~/.platformio/packages/toolchain-gccmingw32/bin/g++
+$G -std=gnu++11 -Isrc test/ical_host_test.cpp src/ical.cpp -o ical_test && ./ical_test
+$G -std=gnu++11 -Isrc test/ical_dump.cpp src/ical.cpp -o ical_dump && ./ical_dump my.ics 14
 ```
 
 Set your timezone in [`src/config.h`](src/config.h) (`TZ_POSIX`, default

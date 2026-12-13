@@ -12,15 +12,22 @@
 #include <ArduinoJson.h>
 #include <esp_sntp.h>
 #include <time.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 namespace net {
 namespace {
 
 Preferences prefs;
 String gSsid, gPass, gTz = "UTC0";
+String gCal;                         // Google Calendar secret iCal URL ("" = none)
+bool calFlag = false;                // calendar URL changed in the portal
+SemaphoreHandle_t radioMtx = nullptr;
+volatile bool preempt = false;       // a foreground user is waiting for the radio
 WebServer server(80);
 CaptiveDns dns;
 bool portalUp = false;
+bool portalHasRadio = false;
 bool credsFlag = false;
 String gApName;
 
@@ -81,7 +88,6 @@ bool fetchTimezone() {
   return ok;
 }
 
-void radioOff() { WiFi.disconnect(true, true); WiFi.mode(WIFI_OFF); }
 
 // Portal HTML -------------------------------------------------------------
 String pageHead(const String& title) {
@@ -95,37 +101,153 @@ String pageHead(const String& title) {
          "background:#151922;color:#e8ebf1;font-size:16px;box-sizing:border-box}"
          "button{margin-top:20px;width:100%;padding:13px;border:0;border-radius:10px;"
          "background:#2bc2e3;color:#06222b;font-size:17px;font-weight:600}"
-         ".m{color:#9aa3b5;font-size:14px;margin-top:16px}</style><main>";
+         ".m{color:#9aa3b5;font-size:14px;margin-top:16px}"
+         ".nets{border:1px solid #2a3140;border-radius:9px;overflow:hidden}"
+         ".net{display:flex;align-items:center;gap:10px;margin:0;padding:12px;color:#e8ebf1;"
+         "border-bottom:1px solid #2a3140}"
+         ".net input{width:auto;margin:0}.nm{flex:1;word-break:break-all}"
+         ".sg{color:#2bc2e3;font-size:13px;white-space:nowrap}"
+         ".nets>input{border:0;border-radius:0}"
+         ".btn2{display:block;text-align:center;margin-top:10px;padding:10px;border:1px solid #2a3140;"
+         "border-radius:9px;color:#2bc2e3;text-decoration:none}</style><main>";
+}
+
+// Async WiFi scan. With the AP running a full scan takes ~7-8 s, but the core
+// reports WIFI_SCAN_FAILED once 6 s have passed (its timeout is 20 x the
+// per-channel time). Restarting then aborts the scan that is still running
+// and yields an empty list, so we track our own start time and keep waiting.
+constexpr uint32_t SCAN_WAIT_MS = 15000;
+uint32_t scanStartMs = 0;
+
+void startScan() {
+  WiFi.scanDelete();
+  const int r = WiFi.scanNetworks(true);
+  scanStartMs = millis() | 1;
+  Serial.printf("[net] scan start -> %d\n", r);
+}
+
+// >= 0: networks found; -1: still scanning (or we're still within SCAN_WAIT_MS)
+int scanState() {
+  const int st = WiFi.scanComplete();
+  if (st >= 0) return st;
+  if (scanStartMs && millis() - scanStartMs < SCAN_WAIT_MS) return -1;
+  return st;                                              // -2: never started / gave up
+}
+
+// Nearby networks from the last scan: unique SSIDs, strongest first.
+struct Net { String ssid; int rssi; bool open; };
+int listNetworks(Net* out, int max) {
+  const int n = WiFi.scanComplete();
+  int k = 0;
+  for (int i = 0; i < n; i++) {
+    const String ssid = WiFi.SSID(i);
+    if (!ssid.length()) continue;                         // hidden network
+    int j = 0;
+    while (j < k && out[j].ssid != ssid) j++;
+    if (j < k) { if (WiFi.RSSI(i) > out[j].rssi) out[j].rssi = WiFi.RSSI(i); continue; }
+    if (k == max) continue;
+    out[k++] = {ssid, WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN};
+  }
+  for (int a = 1; a < k; a++)                             // sort by signal
+    for (int b = a; b > 0 && out[b].rssi > out[b - 1].rssi; b--) { Net t = out[b]; out[b] = out[b - 1]; out[b - 1] = t; }
+  return k;
+}
+
+const char* bars(int rssi) {
+  return rssi >= -55 ? "&#9602;&#9604;&#9606;&#9608;" : rssi >= -67 ? "&#9602;&#9604;&#9606;"
+       : rssi >= -78 ? "&#9602;&#9604;" : "&#9602;";
 }
 
 void handleRoot() {
-  String opts;
-  int n = WiFi.scanComplete();
-  if (n == -2) WiFi.scanNetworks(true);          // kick off async scan
-  for (int i = 0; i < n; i++) {
-    String ssid = WiFi.SSID(i);
-    if (ssid.length()) opts += "<option value='" + htmlEscape(ssid) + "'>";
+  const int state = scanState();                          // -1 running, -2 none yet
+  if (state < 0) {
+    if (state == -2) startScan();
+    String p = pageHead("Scanning");
+    p += "<meta http-equiv=refresh content=2><h1>Scanning for WiFi&hellip;</h1>"
+         "<p class=m>This takes a few seconds.</p></main>";
+    server.send(200, "text/html", p);
+    return;
   }
+
+  const bool haveCal = gCal.length() > 0;
+  Net nets[20];
+  const int n = listNetworks(nets, 20);
+  bool savedListed = false;
+  for (int i = 0; i < n; i++) savedListed |= nets[i].ssid == gSsid;
+
   String p = pageHead("Clock WiFi setup");
   p += "<h1>Set up WiFi</h1>"
-       "<p class=m>The clock uses WiFi only to get the time, then goes offline.</p>"
+       "<p class=m>The clock uses WiFi only to get the time (and your calendar, if set), "
+       "then goes offline.</p>"
        "<form method=POST action=/save>"
-       "<label>Network name</label>"
-       "<input name=s list=nets autofocus required><datalist id=nets>" + opts + "</datalist>"
-       "<label>Password</label><input name=p type=password>"
+       "<label>Choose your network</label><div class=nets>";
+  if (!n) p += "<p class=m>No networks found.</p>";
+  for (int i = 0; i < n; i++) {
+    const String e = htmlEscape(nets[i].ssid);
+    const bool checked = nets[i].ssid == gSsid || (!gSsid.length() && i == 0);
+    p += "<label class=net><input type=radio name=s value='" + e + "'" + (checked ? " checked" : "") +
+         "><span class=nm>" + e + "</span><span class=sg>" + (nets[i].open ? "" : "&#128274; ") +
+         bars(nets[i].rssi) + "</span></label>";
+  }
+  const bool other = !n || (gSsid.length() && !savedListed);
+  p += "<label class=net><input type=radio name=s value=''" + String(other ? " checked" : "") +
+       "><span class=nm>Other / hidden network</span></label>"
+       "<input name=so placeholder='Network name' value='" + (other ? htmlEscape(gSsid) : String()) + "'>"
+       "</div><a class=btn2 href=/rescan>&#8635; Scan again</a>"
+       "<label>Password</label><input name=p type=password" +
+       String(gSsid.length() ? " placeholder='unchanged if empty'" : "") + ">"
+       "<label>Google Calendar (optional)</label>"
+       "<input name=c type=url autocomplete=off placeholder='" +
+       String(haveCal ? "set - leave empty to keep" : "https://calendar.google.com/calendar/ical/...") + "'>";
+  if (haveCal) p += "<label><input type=checkbox name=cx style='width:auto'> Remove calendar</label>";
+  p += "<p class=m>Paste your calendar's <b>secret address in iCal format</b>: Google Calendar "
+       "&rarr; Settings &rarr; your calendar &rarr; Integrate calendar. Anyone with this address "
+       "can read the calendar; it is stored only on this clock.</p>"
        "<button type=submit>Save &amp; sync time</button></form>";
   p += "</main>";
   server.send(200, "text/html", p);
 }
 
+void handleRescan() {
+  startScan();
+  server.sendHeader("Location", "/", true);
+  server.send(302, "text/plain", "");
+}
+
 void handleSave() {
-  gSsid = server.arg("s"); gPass = server.arg("p");
+  String ssid = server.arg("s");
+  if (!ssid.length()) ssid = server.arg("so");             // "Other / hidden network"
+  ssid.trim();
+  if (!ssid.length()) {                                   // nothing chosen: back to the form
+    server.sendHeader("Location", "/", true);
+    server.send(302, "text/plain", "");
+    return;
+  }
+  String pass = server.arg("p");
+  if (pass.length() == 0 && ssid == gSsid) pass = gPass;   // keep the saved password
+  gSsid = ssid; gPass = pass;
   prefs.putString("ssid", gSsid);
   prefs.putString("pass", gPass);
+
+  String calNote = gCal.length() ? "unchanged" : "not set";
+  String cal = server.arg("c"); cal.trim();
+  if (cal.startsWith("webcal://")) cal = "https://" + cal.substring(9);
+  if (server.hasArg("cx")) {
+    gCal = ""; prefs.remove("ical"); calFlag = true; calNote = "removed";
+  } else if (cal.length()) {
+    if (cal.startsWith("https://") && cal.length() < 480) {
+      gCal = cal; prefs.putString("ical", gCal); calFlag = true;
+      calNote = cal.startsWith("https://calendar.google.com/") ? "saved"
+              : "saved (not a Google address - make sure it is an .ics link)";
+    } else {
+      calNote = "NOT saved: it must be an https:// iCal address";
+    }
+  }
   credsFlag = true;
   String p = pageHead("Connecting");
   p += "<h1>Saved</h1><p class=m>The clock is connecting to <b>" + htmlEscape(gSsid) +
-       "</b> to set the time. You can close this page.</p></main>";
+       "</b> to set the time. Calendar: " + calNote + ".</p>"
+       "<p class=m>You can close this page.</p></main>";
   server.send(200, "text/html", p);
 }
 
@@ -142,7 +264,9 @@ void begin(const char* defaultTz) {
   gSsid = prefs.getString("ssid", "");
   gPass = prefs.getString("pass", "");
   gTz   = prefs.getString("tz", defaultTz);
+  gCal  = prefs.isKey("ical") ? prefs.getString("ical", "") : String();
   applyTz();
+  radioMtx = xSemaphoreCreateMutex();
   uint8_t mac[6]; WiFi.macAddress(mac);
   char nm[20]; snprintf(nm, sizeof(nm), "%s%02X%02X", WIFI_AP_PREFIX, mac[4], mac[5]);
   gApName = nm;
@@ -156,20 +280,46 @@ String apName() { return gApName; }
 String qrPayload() { return "WIFI:T:nopass;S:" + gApName + ";;"; }
 const char* portalIp() { return PORTAL_IP; }
 
-bool syncOnce(uint32_t timeoutMs) {
+bool hasCalendar() { return gCal.length() > 0; }
+String calendarUrl() { return gCal; }
+bool calendarJustChanged() { bool f = calFlag; calFlag = false; return f; }
+
+// --- radio ownership --------------------------------------------------------
+bool lockRadio(uint32_t waitMs) {
+  preempt = true;                          // ask a background download to stop
+  const bool ok = xSemaphoreTake(radioMtx, pdMS_TO_TICKS(waitMs)) == pdTRUE;
+  preempt = false;
+  if (!ok) Serial.println("[net] radio busy - giving up");
+  return ok;
+}
+bool tryLockRadio() { return !preempt && xSemaphoreTake(radioMtx, 0) == pdTRUE; }
+void unlockRadio() { xSemaphoreGive(radioMtx); }
+bool radioPreempted() { return preempt; }
+
+void radioOff() { WiFi.disconnect(true, true); WiFi.mode(WIFI_OFF); }
+
+bool connectSta(uint32_t timeoutMs) {
   if (!haveCreds()) return false;
-  uint32_t t0 = millis();
+  const uint32_t t0 = millis();
   Serial.printf("[net] connecting to %s ...\n", gSsid.c_str());
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.begin(gSsid.c_str(), gPass.c_str());
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(100);
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs && !preempt) delay(100);
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[net] WiFi connect FAILED");
+    Serial.println(preempt ? "[net] connect aborted" : "[net] WiFi connect FAILED");
     radioOff();
     return false;
   }
-  Serial.printf("[net] connected, IP %s — NTP...\n", WiFi.localIP().toString().c_str());
+  Serial.printf("[net] connected, IP %s\n", WiFi.localIP().toString().c_str());
+  return true;
+}
+
+bool syncOnce(uint32_t timeoutMs) {
+  if (!haveCreds()) return false;
+  if (!lockRadio(15000)) return false;
+  const uint32_t t0 = millis();
+  if (!connectSta(timeoutMs)) { unlockRadio(); return false; }
 
   // Wait for an actual SNTP reply, not just "clock looks plausible": when the
   // time is already known (GPS or an earlier sync) that check would pass at
@@ -186,6 +336,7 @@ bool syncOnce(uint32_t timeoutMs) {
 
   sntp_stop();
   radioOff();
+  unlockRadio();
   Serial.printf("[net] sync %s, WiFi OFF\n", ok ? "OK" : "FAILED");
   return ok;
 }
@@ -193,6 +344,8 @@ bool syncOnce(uint32_t timeoutMs) {
 // --- portal ---------------------------------------------------------------
 void startPortal() {
   if (portalUp) return;
+  // Hold the radio for as long as the portal is up (stops background fetches).
+  portalHasRadio = lockRadio(15000);
   WiFi.persistent(false);
   WiFi.mode(WIFI_AP_STA);                 // AP for the portal, STA for scanning
   WiFi.softAP(gApName.c_str());           // open network
@@ -200,9 +353,10 @@ void startPortal() {
   dns.start(WiFi.softAPIP());
   server.on("/", handleRoot);
   server.on("/save", HTTP_POST, handleSave);
+  server.on("/rescan", handleRescan);
   server.onNotFound(handleCaptive);
   server.begin();
-  WiFi.scanNetworks(true);                // async scan for the dropdown
+  startScan();                            // async scan for the network list
   portalUp = true;
   credsFlag = false;
   Serial.printf("[net] portal up: AP '%s' at %s\n", gApName.c_str(), PORTAL_IP);
@@ -213,12 +367,26 @@ void stopPortal() {
   server.stop();
   dns.stop();
   radioOff();
+  if (portalHasRadio) unlockRadio();
+  portalHasRadio = false;
   portalUp = false;
   Serial.println("[net] portal down");
 }
 
 bool portalRunning() { return portalUp; }
-void portalService() { if (portalUp) { dns.process(); server.handleClient(); } }
+void portalService() {
+  if (!portalUp) return;
+  dns.process();
+  server.handleClient();
+  static int lastState = 99;                        // log scan results as they land
+  const int st = scanState();
+  if (st != lastState) {
+    if (st >= 0) Serial.printf("[net] scan done: %d networks\n", st);
+    else if (st == -2 && lastState == -1) Serial.println("[net] scan gave up");
+    lastState = st;
+  }
+}
+void portalRescan() { if (portalUp) startScan(); }
 bool credsJustSaved() { bool f = credsFlag; credsFlag = false; return f; }
 
 }  // namespace net

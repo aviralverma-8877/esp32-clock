@@ -45,5 +45,15 @@
 //  radio only comes on briefly for this. 0 disables background refresh.
 #define WIFI_RESYNC_MS   (24UL * 60UL * 60UL * 1000UL)
 
+// ---- Google Calendar (secret iCal URL, set in the WiFi setup page) -------
+//  When a calendar is set, WiFi comes on briefly every CAL_REFRESH_MS to
+//  download it, then goes off again.
+#define CAL_REFRESH_MS    (15UL * 60UL * 1000UL)  // re-download every 15 min
+#define CAL_RETRY_MS      (2UL * 60UL * 1000UL)   // after a failed download
+#define CAL_WINDOW_DAYS   7                        // look this far ahead
+#define CAL_MAX_EVENTS    8                        // events kept in memory
+#define CAL_REMIND_MIN    10                       // alert this long before start
+#define CAL_ALERT_MS      60000UL                  // alert stays up (or until a button)
+
 // ---- Serial debug -------------------------------------------------------
 #define DEBUG_BAUD   115200

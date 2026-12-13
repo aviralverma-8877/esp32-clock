@@ -96,7 +96,8 @@ The first interactive feature; two codebases.
 - **OTA updates** over Wi‑Fi.
 
 ### Phase 4+ — stretch (from the original brief)
-- Calendar / next‑event display (via companion app or Wi‑Fi).
+- ✅ Calendar via Google's secret iCal URL (BOOT‑button calendar screen,
+  reminders). Later: via the companion app (no URL needed).
 - Background / photo sync to the microSD (Wi‑Fi; BLE too slow for images).
 - Weather (phone‑pushed or Wi‑Fi API by GPS location), sunrise/sunset.
 - Media "now playing" + find‑my‑phone, DND sync.

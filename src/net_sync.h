@@ -7,7 +7,8 @@
 //   - When there are no creds (or they fail) the caller runs the captive
 //     portal: an open SoftAP + a tiny web form. A QR code (qrPayload) lets a
 //     phone join the AP; the portal page then takes the home WiFi details.
-//   - Credentials and the resolved POSIX timezone are kept in NVS (flash).
+//   - Credentials, the resolved POSIX timezone and the optional calendar URL
+//     are kept in NVS (flash).
 // ============================================================================
 #pragma once
 #include <Arduino.h>
@@ -24,11 +25,29 @@ String tz();                   // current POSIX TZ string (NVS or default)
 // Returns true if the system time was set. Blocks up to timeoutMs.
 bool syncOnce(uint32_t timeoutMs);
 
+// --- Google Calendar secret iCal URL (set in the portal, kept in NVS) ------
+bool   hasCalendar();
+String calendarUrl();          // read it only while holding the radio lock
+bool   calendarJustChanged();  // true once after the portal changed it
+
+// --- Radio ownership --------------------------------------------------------
+//  One user of the WiFi radio at a time. Foreground users (NTP sync, portal)
+//  call lockRadio(), which asks a background user (calendar download) to
+//  stop via radioPreempted() and waits for it. Background users call
+//  tryLockRadio() and give up if the radio is busy.
+bool lockRadio(uint32_t waitMs);
+bool tryLockRadio();
+void unlockRadio();
+bool radioPreempted();
+bool connectSta(uint32_t timeoutMs);   // caller must hold the radio lock
+void radioOff();
+
 // --- Captive portal (non-blocking; drive from loop) ----------------------
 void   startPortal();          // open SoftAP + DNS + web server
 void   stopPortal();           // tear it all down, WiFi OFF
 bool   portalRunning();
 void   portalService();        // call often: handles DNS + HTTP
+void   portalRescan();         // same as the page's "Scan again" (testing)
 bool   credsJustSaved();       // true once, right after the user submits creds
 
 String apName();               // SoftAP SSID (e.g. "DeskClock-A1B2")

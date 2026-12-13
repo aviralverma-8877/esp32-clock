@@ -9,8 +9,14 @@
 //    BTN1  long  press : digital -> seconds on/off ; analog -> second hand on/off
 //    BTN2  short press : toggle 12-hour (AM/PM) <-> 24-hour
 //    BTN2  long  press : open WiFi setup (save/update credentials) anytime
+//    BOOT  press       : clock face <-> clock + calendar screen
 //    While the WiFi setup screen is up, any button press closes ("skips") it.
 //  Face + options are saved to flash and restored at boot.
+//
+//  Google Calendar (optional, secret iCal URL entered in the WiFi setup page):
+//  the BOOT button toggles a clock + calendar screen (the faces show only the
+//  clock), and a full-screen reminder appears CAL_REMIND_MIN before / at the
+//  start of each event (any button dismisses it).
 //
 //  Display setup (ST7789, BGR order, MADCTL rewrite) mirrors the user's
 //  immich-esp-client project for the same board.
@@ -28,6 +34,7 @@
 #include "display.h"
 #include "faces.h"
 #include "net_sync.h"
+#include "calendar.h"
 
 // ---- Display (TFT_eSPI; pins + ST7789 driver come from platformio.ini) --
 TFT_eSPI    tft  = TFT_eSPI();
@@ -54,6 +61,17 @@ unsigned long lastGpsCharMs = 0;
 
 int pvIconState = -1;           // packed GPS-icon state (redraw on change)
 
+// Calendar: local copy of the background task's snapshot.
+cal::Snapshot calSnap;
+uint32_t calSeen = 0xFFFFFFFF;
+bool calendarScreen = false;    // BOOT button: clock + calendar screen instead of the face
+
+// Reminder alert (full screen until a button press or CAL_ALERT_MS).
+struct AlertKey { uint32_t uid; int64_t start; uint8_t stage; };
+AlertKey alerted[12]; int alertedNext = 0;
+bool alertActive = false;
+unsigned long alertUntil = 0;
+
 // Style-name toast in the bottom strip after switching faces.
 const unsigned long TOAST_MS = 1500;
 unsigned long toastUntil = 0;
@@ -61,7 +79,9 @@ bool toastDrawn = false;
 
 void loadUiPrefs() {
   uiPrefs.begin("ui", false);
-  faceIdx = uiPrefs.getInt("face", DEFAULT_FACE_ANALOG ? 6 : 0);
+  int firstAnalog = 0;
+  while (firstAnalog < faces::count() - 1 && !faces::isAnalog(firstAnalog)) firstAnalog++;
+  faceIdx = uiPrefs.getInt("face", DEFAULT_FACE_ANALOG ? firstAnalog : 0);
   if (faceIdx < 0 || faceIdx >= faces::count()) faceIdx = 0;
   use24h         = uiPrefs.getBool("h24",  USE_24H_DEFAULT);
   showSeconds    = uiPrefs.getBool("secs", SHOW_SECONDS);
@@ -84,6 +104,7 @@ struct Btn {
 };
 Btn b1{BTN1, HIGH, HIGH, 0, 0, false};
 Btn b2{BTN2, HIGH, HIGH, 0, 0, false};
+Btn b0{BTN_BOOT, HIGH, HIGH, 0, 0, false};
 
 // ============================================================================
 //  Panel init — ST7789 with chosen rotation / BGR / inversion.
@@ -131,15 +152,16 @@ void syncTimeFromGps() {
   if (!gps.date.isValid() || !gps.time.isValid()) return;
   if (gps.date.year() < 2024) return;
 
-  struct tm t = {};
-  t.tm_year = gps.date.year() - 1900; t.tm_mon = gps.date.month() - 1;
-  t.tm_mday = gps.date.day();
-  t.tm_hour = gps.time.hour(); t.tm_min = gps.time.minute(); t.tm_sec = gps.time.second();
-
-  setenv("TZ", "UTC0", 1); tzset();
-  time_t epoch = mktime(&t);
+  // UTC date -> epoch without touching TZ (the calendar task converts local
+  // times on the other core and must never see a temporary TZ=UTC).
+  int y = gps.date.year(), m = gps.date.month();
+  y -= m <= 2;
+  const long era = y / 400, yoe = y - era * 400;
+  const long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + gps.date.day() - 1;
+  const long days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+  time_t epoch = (time_t)days * 86400 + gps.time.hour() * 3600 + gps.time.minute() * 60
+                 + gps.time.second();
   struct timeval tv = { epoch, 0 }; settimeofday(&tv, nullptr);
-  setenv("TZ", net::tz().c_str(), 1); tzset();   // local zone (WiFi-learnt or default)
 
   timeValid = true; lastSyncMs = millis();
   Serial.printf("[SYNC] UTC %04d-%02d-%02d %02d:%02d:%02d  sats=%d\n",
@@ -155,6 +177,87 @@ void clearAll() {
   pvIconState = -1;
   toastDrawn = false;
   faces::reset();
+}
+
+// ============================================================================
+//  Calendar: next-event line + reminder alerts
+// ============================================================================
+String hhmm(time_t t) {
+  struct tm l; localtime_r(&t, &l);
+  char b[12];
+  if (use24h) snprintf(b, sizeof(b), "%02d:%02d", l.tm_hour, l.tm_min);
+  else { int h = l.tm_hour % 12; if (!h) h = 12; snprintf(b, sizeof(b), "%d:%02d%s", h, l.tm_min, l.tm_hour >= 12 ? "pm" : "am"); }
+  return String(b);
+}
+
+void updateCalendar() {
+  if (cal::version() == calSeen) return;
+  cal::snapshot(calSnap);
+  calSeen = calSnap.version;
+}
+
+void drawAlert(const ical::Event& e, int stage, time_t now) {
+  tft.fillScreen(COL_BG);
+  tft.setTextSize(1);
+  tft.setTextDatum(TC_DATUM);
+  char title[24];
+  if (stage == 0) snprintf(title, sizeof(title), "IN %ld MIN", (long)((e.start - now + 59) / 60));
+  else            snprintf(title, sizeof(title), "STARTING NOW");
+  tft.setTextColor(COL_WARN, COL_BG);
+  tft.drawString(title, tft.width() / 2, 22, 4);
+  // word-wrap the full title: big font over 3 lines, or small font over 6
+  String rest = e.summary[0] ? String(e.summary) : String("(no title)");
+  const bool big = tft.textWidth(rest, 4) <= 3 * 270;
+  const uint8_t font = big ? 4 : 2;
+  const int maxLines = big ? 3 : 6, lineH = big ? 32 : 18;
+  int y = big ? 66 : 62;
+  tft.setTextColor(COL_DATE, COL_BG);
+  for (int line = 0; line < maxLines && rest.length(); line++) {
+    int cut = rest.length();
+    while (cut > 0 && tft.textWidth(rest.substring(0, cut), font) > 300) {
+      int sp = rest.lastIndexOf(' ', cut - 1);
+      cut = sp > 0 ? sp : cut - 1;
+    }
+    if (cut <= 0) cut = 1;
+    tft.drawString(rest.substring(0, cut), tft.width() / 2, y, font);
+    rest = rest.substring(cut); rest.trim();
+    y += lineH;
+  }
+  tft.setTextColor(COL_TIME, COL_BG);
+  tft.drawString(hhmm((time_t)e.start) + " - " + hhmm((time_t)e.end), tft.width() / 2, 180, 4);
+  tft.setTextColor(COL_MUTED, COL_BG);
+  tft.drawString("press any button", tft.width() / 2, 220, 2);
+  tft.setTextDatum(TL_DATUM);
+}
+
+bool wasAlerted(uint32_t uid, int64_t start, uint8_t stage) {
+  for (const AlertKey& k : alerted) if (k.uid == uid && k.start == start && k.stage == stage) return true;
+  return false;
+}
+
+void checkAlerts(time_t now) {
+  if (alertActive || !timeValid || net::portalRunning()) return;
+  for (int i = 0; i < calSnap.n; i++) {
+    const ical::Event& e = calSnap.ev[i];
+    if (e.allDay) continue;
+    int stage = -1;
+    if (now >= e.start - CAL_REMIND_MIN * 60LL && now < e.start) stage = 0;
+    else if (now >= e.start && now < e.start + 120) stage = 1;
+    if (stage < 0 || wasAlerted(e.uid, e.start, stage)) continue;
+    alerted[alertedNext] = {e.uid, e.start, (uint8_t)stage};
+    alertedNext = (alertedNext + 1) % (int)(sizeof(alerted) / sizeof(alerted[0]));
+    Serial.printf("[cal] alert: %s (%s)\n", e.summary, stage ? "now" : "soon");
+    alertActive = true;
+    alertUntil = millis() + CAL_ALERT_MS;
+    drawAlert(e, stage, now);
+    return;
+  }
+}
+
+void endAlert() {
+  alertActive = false;
+  digitalWrite(LED_USER, LOW);
+  clearAll();
 }
 
 void showToast() { toastUntil = millis() + TOAST_MS; toastDrawn = false; }
@@ -180,8 +283,11 @@ void serviceToast() {
 
 void render() {
   time_t now = time(nullptr); struct tm lt; localtime_r(&now, &lt);
-  ClockState st{timeValid, use24h, showSeconds, showSecondHand, timeValid && isNight(lt)};
-  faces::render(faceIdx, lt, st);
+  updateCalendar();
+  ClockState st{timeValid, use24h, showSeconds, showSecondHand, timeValid && isNight(lt),
+                now, &calSnap};
+  if (calendarScreen) faces::renderCalendar(lt, st);
+  else                faces::render(faceIdx, lt, st);
   int sats = gps.satellites.isValid() ? gps.satellites.value() : 0;
   drawGpsIcon(timeValid, sats, (millis() / 500) % 2);
   serviceToast();
@@ -189,8 +295,13 @@ void render() {
 
 // ============================================================================
 void btnShort(Btn& b) {
+  if (alertActive) { endAlert(); render(); return; }                   // dismiss reminder
   if (net::portalRunning()) { closePortal(); return; }                 // skip setup
-  if (&b == &b1) {                                                     // next face style
+  if (&b == &b0) {                                                     // BOOT: calendar screen
+    calendarScreen = !calendarScreen;
+    Serial.printf("[UI] %s\n", calendarScreen ? "calendar screen" : "clock face");
+  } else if (&b == &b1) {                                              // next face style
+    calendarScreen = false;
     faceIdx = (faceIdx + 1) % faces::count();
     showToast();
   } else {
@@ -199,7 +310,9 @@ void btnShort(Btn& b) {
   saveUiPrefs(); clearAll(); render();
 }
 void btnLong(Btn& b) {
+  if (alertActive) { endAlert(); render(); return; }                   // dismiss reminder
   if (net::portalRunning()) { closePortal(); return; }                 // skip setup
+  if (&b == &b0) { btnShort(b); return; }             // BOOT long = same as short
   if (&b == &b1) {                                     // BTN1 long: seconds detail
     if (faces::isAnalog(faceIdx)) showSecondHand = !showSecondHand;
     else                          showSeconds    = !showSeconds;
@@ -370,10 +483,12 @@ void setup() {
 
   pinMode(LED_USER, OUTPUT); digitalWrite(LED_USER, LOW);
   pinMode(BTN1, INPUT); pinMode(BTN2, INPUT);
+  pinMode(BTN_BOOT, INPUT_PULLUP);
 
   GPSser.begin(GPS_BAUD, SERIAL_8N1, GPS_RX, GPS_TX);
   net::begin(TZ_POSIX);           // load saved WiFi creds + timezone, apply TZ
   loadUiPrefs();                  // face + 12/24h + seconds options
+  cal::begin();                   // background calendar download (if a URL is set)
 
   tft.init();
   applyPanel(DISPLAY_ROTATION, PANEL_BGR, PANEL_INVERT);
@@ -399,19 +514,35 @@ void loop() {
 
   manageTime(nowMs);                 // WiFi/NTP acquisition + captive portal
   serviceButton(b1); serviceButton(b2);   // also live on the setup screen (skip)
+  serviceButton(b0);
 
   // Serial shortcuts mirroring the buttons (handy for testing over USB):
   //   f = next face (BTN1 short)  s = seconds toggle (BTN1 long)  h = 12/24h (BTN2)
+  //   w = open WiFi / calendar setup (BTN2 long)   a = calendar screen (BOOT)
   while (Serial.available()) {
     char c = Serial.read();
     if (c == 'f')      { btnShort(b1); Serial.printf("[UI] face %d: %s\n", faceIdx, faces::name(faceIdx)); }
     else if (c == 's') btnLong(b1);
     else if (c == 'h') btnShort(b2);
+    else if (c == 'w') btnLong(b2);
+    else if (c == 'n') net::portalRescan();
+    else if (c == 'a') btnShort(b0);
+    else if (c == 'r') cal::refreshNow();
   }
+
+  if (net::calendarJustChanged()) cal::refreshNow();   // new URL from the portal
 
   if (net::portalRunning()) {        // setup screen is up; just service the portal
     net::portalService();
     digitalWrite(LED_USER, (nowMs / 300) % 2);
+    return;
+  }
+
+  updateCalendar();
+  checkAlerts(time(nullptr));
+  if (alertActive) {                 // reminder on screen: blink, wait for button / timeout
+    digitalWrite(LED_USER, (nowMs / 120) % 2);
+    if ((long)(nowMs - alertUntil) >= 0) { endAlert(); render(); }
     return;
   }
 

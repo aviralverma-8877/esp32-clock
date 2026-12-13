@@ -36,7 +36,9 @@ int         count()          { return kCount; }
 const char* name(int i)      { return kFaces[clampIdx(i)].name; }
 bool        isAnalog(int i)  { return kFaces[clampIdx(i)].analog; }
 
-void reset() { resetDigital(); resetAnalog(); }
+void reset() { resetDigital(); resetAnalog(); resetAgenda(); }
+
+void renderCalendar(const struct tm& lt, const ClockState& st) { renderAgenda(lt, st); }
 
 void render(int i, const struct tm& lt, const ClockState& st) {
   const Face& f = kFaces[clampIdx(i)];

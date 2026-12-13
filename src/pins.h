@@ -32,6 +32,9 @@
 //  switch to GND  ->  ACTIVE LOW. No internal pull-up is available here.
 #define BTN1       39   // "Programmable Button 1" (input-only)
 #define BTN2       36   // "Programmable Button 2" (input-only)
+//  The BOOT button (GPIO0, also the download-mode strapping pin) is free to
+//  read once the app is running: it toggles the clock + calendar screen.
+#define BTN_BOOT   0
 
 //  One user-controllable LED (active HIGH, 470R). The 2nd on-board LED is a
 //  hardwired power indicator and cannot be controlled.

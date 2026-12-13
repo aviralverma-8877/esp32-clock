@@ -14,6 +14,8 @@ enum AnalogStyle  { A_CLASSIC, A_ROMAN, A_NUMBERS, A_RAILWAY, A_MINIMAL, A_24H }
 
 void resetDigital();
 void resetAnalog();
+void resetAgenda();
+void renderAgenda(const struct tm& lt, const ClockState& st);
 void renderDigital(int style, const struct tm& lt, const ClockState& st);
 void renderAnalog(int style, const struct tm& lt, const ClockState& st);
 
