@@ -401,9 +401,13 @@ bool syncOnce(uint32_t timeoutMs) {
   // once and the radio would go off before NTP ever answered.
   sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
   configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);     // UTC via SNTP (sets TZ=UTC!)
-  while (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED && millis() - t0 < timeoutMs)
-    delay(100);
-  bool ok = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
+  // Read the status once per pass: sntp_get_sync_status() returns COMPLETED only
+  // once and then resets itself to RESET, so a second read would say "not synced".
+  bool ok = false;
+  while (!ok && millis() - t0 < timeoutMs) {
+    ok = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
+    if (!ok) delay(100);
+  }
 
   if (ok) fetchTimezone();                          // may refine gTz
   else {
