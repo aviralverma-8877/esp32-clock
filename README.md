@@ -35,8 +35,13 @@ internal RTC, and shows time / date / weekday on the TFT. No phone needed.
   The chosen face and options are saved to flash. A small GPS signal-bar icon
   sits in the top-right corner (amber blink = searching, green bars + sat count
   = fix).
+- **Setup from the web page:** on the
+  [installer page](https://aviralverma-8877.github.io/esp32-clock/), *Set up
+  WiFi and Google Calendar* sends the WiFi details and calendar address to the
+  clock over USB (Web Serial, Chrome/Edge). It also explains where to copy the
+  calendar's secret address. The phone setup page (hold **BTN2**) still works.
 - **Google Calendar (optional):** paste your calendar's *secret address in
-  iCal format* into the WiFi setup page (hold **BTN2**). The faces keep
+  iCal format* into the web page above or the WiFi setup page. The faces keep
   showing only the clock; then:
   - the **BOOT** button switches to a **clock + calendar** screen (upcoming
     events with full titles, wrapped over up to 3 lines) and back,
@@ -54,7 +59,10 @@ internal RTC, and shows time / date / weekday on the TFT. No phone needed.
     / calendar setup
   - **BOOT** = clock face ⇄ clock + calendar screen
   - Over USB serial: `f` = next face, `s` = seconds toggle, `h` = 12/24h,
-    `a` = calendar screen, `w` = WiFi setup, `r` = refresh calendar
+    `a` = calendar screen, `w` = WiFi setup, `r` = refresh calendar.
+    Lines starting with `@` are setup commands used by the web page
+    (`@info`, `@scan`, `@set ssid=..&pass=..&cal=..`, `@forget`; values
+    %-encoded, replies start with `@`).
 - **LED (GPIO2):** slow blink while searching, short blink on each GPS sync.
 
 Full plan and phased roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md).

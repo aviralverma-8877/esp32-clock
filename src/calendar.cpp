@@ -51,6 +51,10 @@ void fetch() {
   refreshReq = false;
   const String url = net::calendarUrl();
   if (!url.length()) { net::unlockRadio(); setStatus("", false); return; }
+  static uint32_t lastUrlHash = 0;              // new address: drop the old status
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < url.length(); i++) h = (h ^ (uint8_t)url[i]) * 16777619u;
+  if (h != lastUrlHash) { lastUrlHash = h; setStatus("Downloading", true); }
 
   const uint32_t t0 = millis();
   bool ok = false;

@@ -222,26 +222,23 @@ void setCalUrl(const String& url) {
   xSemaphoreGive(calMtx);
 }
 
-void handleSave() {
-  // A typed "Other / hidden network" name wins over the (pre-checked) list choice.
-  String ssid = server.arg("so"); ssid.trim();
-  if (!ssid.length()) ssid = server.arg("s");
-  ssid.trim();
-  if (!ssid.length()) {                                   // nothing chosen: back to the form
-    server.sendHeader("Location", "/", true);
-    server.send(302, "text/plain", "");
-    return;
-  }
-  String pass = server.arg("p");
+}  // namespace
+
+// Save WiFi + calendar settings; shared by the portal form and USB setup.
+// An empty password with the same SSID keeps the saved one. Returns a short
+// note on what happened to the calendar address.
+String applySettings(const String& ssidIn, const String& passIn, const String& calIn, bool removeCal) {
+  String ssid = ssidIn; ssid.trim();
+  String pass = passIn;
   if (pass.length() == 0 && ssid == gSsid) pass = gPass;   // keep the saved password
   gSsid = ssid; gPass = pass;
   prefs.putString("ssid", gSsid);
   prefs.putString("pass", gPass);
 
-  String calNote = gCal.length() ? "unchanged" : "not set";
-  String cal = server.arg("c"); cal.trim();
+  String calNote = hasCalendar() ? "unchanged" : "not set";
+  String cal = calIn; cal.trim();
   if (cal.startsWith("webcal://")) cal = "https://" + cal.substring(9);
-  if (server.hasArg("cx")) {
+  if (removeCal) {
     setCalUrl(""); prefs.remove("ical"); calFlag = true; calNote = "removed";
   } else if (cal.length()) {
     if (cal.startsWith("https://") && cal.length() < 480) {
@@ -252,6 +249,22 @@ void handleSave() {
       calNote = "NOT saved: it must be an https:// iCal address";
     }
   }
+  return calNote;
+}
+
+namespace {
+
+void handleSave() {
+  // A typed "Other / hidden network" name wins over the (pre-checked) list choice.
+  String ssid = server.arg("so"); ssid.trim();
+  if (!ssid.length()) ssid = server.arg("s");
+  ssid.trim();
+  if (!ssid.length()) {                                   // nothing chosen: back to the form
+    server.sendHeader("Location", "/", true);
+    server.send(302, "text/plain", "");
+    return;
+  }
+  const String calNote = applySettings(ssid, server.arg("p"), server.arg("c"), server.hasArg("cx"));
   credsFlag = true;
   String p = pageHead("Connecting");
   p += "<h1>Saved</h1><p class=m>The clock is connecting to <b>" + htmlEscape(gSsid) +
@@ -426,5 +439,57 @@ void portalService() {
 }
 void portalRescan() { if (portalUp && portalHasRadio) startScan(); }
 bool credsJustSaved() { bool f = credsFlag; credsFlag = false; return f; }
+String savedSsid() { return gSsid; }
+void forgetSettings() {
+  gSsid = ""; gPass = "";
+  prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("ical");
+  setCalUrl(""); calFlag = true;
+}
+bool havePass() { return gPass.length() > 0; }
+
+// --- USB setup (the GitHub page talks to the clock over Web Serial) ----------
+String pctEncode(const String& in) {
+  static const char* HEX_ = "0123456789ABCDEF";
+  String out;
+  for (size_t i = 0; i < in.length(); i++) {
+    const uint8_t c = in[i];
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
+    else { out += '%'; out += HEX_[c >> 4]; out += HEX_[c & 15]; }
+  }
+  return out;
+}
+String pctDecode(const String& in) {
+  String out;
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '%' && i + 2 < in.length() && isxdigit((uint8_t)in[i + 1]) && isxdigit((uint8_t)in[i + 2])) {
+      char h[3] = {in[i + 1], in[i + 2], 0};
+      out += (char)strtol(h, nullptr, 16); i += 2;
+    } else out += (c == '+') ? ' ' : c;
+  }
+  return out;
+}
+
+// One-shot scan for USB setup: "@net <rssi> <open 0/1> <ssid>" lines, then "@scan <n>".
+void printScan(Print& out) {
+  bool own = false;
+  if (portalUp) {
+    if (!portalHasRadio) { out.println("@err radio busy"); return; }
+    startScan();
+    while (scanState() == -1) delay(100);
+  } else {
+    if (!lockRadio(15000)) { out.println("@err radio busy"); return; }
+    own = true;
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.scanNetworks(false);
+  }
+  Net nets[20];
+  const int n = listNetworks(nets, 20);
+  for (int i = 0; i < n; i++)
+    out.printf("@net %d %d %s\n", nets[i].rssi, nets[i].open ? 1 : 0, pctEncode(nets[i].ssid).c_str());
+  out.printf("@scan %d\n", n);
+  if (own) { WiFi.scanDelete(); radioOff(); unlockRadio(); }
+}
 
 }  // namespace net

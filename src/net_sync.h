@@ -50,6 +50,17 @@ void   portalService();        // call often: handles DNS + HTTP
 void   portalRescan();         // same as the page's "Scan again" (testing)
 bool   credsJustSaved();       // true once, right after the user submits creds
 
+// --- Settings (portal form and USB setup) --------------------------------
+// Saves to NVS. Empty pass + same SSID keeps the saved password. Returns a
+// note on the calendar address ("saved", "removed", "unchanged", ...).
+String applySettings(const String& ssid, const String& pass, const String& cal, bool removeCal);
+String savedSsid();
+void   forgetSettings();               // clear saved WiFi + calendar
+bool   havePass();
+String pctEncode(const String& in);    // URL-style %XX encoding for serial lines
+String pctDecode(const String& in);
+void   printScan(Print& out);          // blocking scan for USB setup (radio lock)
+
 String apName();               // SoftAP SSID (e.g. "DeskClock-A1B2")
 String qrPayload();            // "WIFI:T:nopass;S:<ap>;;" for the on-screen QR
 const char* portalIp();        // "192.168.4.1"

@@ -435,6 +435,69 @@ void closePortal() {
   clearAll();
 }
 
+// ---- USB setup -------------------------------------------------------------
+// The GitHub page (Web Serial) sends one command per line, starting with '@':
+//   @info                       -> @info fw=.. time=0/1 ssid=<pct> pass=0/1 cal=0/1 calst=<pct> portal=0/1
+//   @scan                       -> @net <rssi> <open> <ssid-pct> ... then @scan <n>
+//   @set ssid=..&pass=..&cal=..&calx=1   (values %-encoded; pass/cal optional)
+//                               -> @saved cal=<note-pct>, then @sync ok|fail
+//   @forget                     -> clears saved WiFi + calendar -> @forgot
+// Replies start with '@' so they stand out from the normal log.
+void serialCmdInfo() {
+  cal::Snapshot s; cal::snapshot(s);
+#ifdef FW_VERSION
+  const char* fw = FW_VERSION;
+#else
+  const char* fw = "dev";
+#endif
+  Serial.printf("@info fw=%s time=%d ssid=%s pass=%d cal=%d calst=%s portal=%d\n", fw, timeValid ? 1 : 0,
+                net::pctEncode(net::savedSsid()).c_str(), net::havePass() ? 1 : 0,
+                net::hasCalendar() ? 1 : 0, net::pctEncode(String(s.status)).c_str(),
+                net::portalRunning() ? 1 : 0);
+}
+
+void serialCmdSet(const String& args) {
+  String ssid, pass, calUrl; bool calx = false, haveSsid = false;
+  int i = 0;
+  while (i < (int)args.length()) {
+    int amp = args.indexOf('&', i); if (amp < 0) amp = args.length();
+    const String kv = args.substring(i, amp);
+    const int eq = kv.indexOf('=');
+    const String k = eq < 0 ? kv : kv.substring(0, eq);
+    const String v = eq < 0 ? String() : net::pctDecode(kv.substring(eq + 1));
+    if (k == "ssid") { ssid = v; haveSsid = true; }
+    else if (k == "pass") pass = v;
+    else if (k == "cal") calUrl = v;
+    else if (k == "calx") calx = v == "1";
+    i = amp + 1;
+  }
+  if (!haveSsid) ssid = net::savedSsid();          // calendar-only change keeps WiFi
+  ssid.trim();
+  if (!ssid.length()) { Serial.println("@err no WiFi network given"); return; }
+  const String note = net::applySettings(ssid, pass, calUrl, calx);
+  Serial.printf("@saved cal=%s\n", net::pctEncode(note).c_str());
+
+  // Same as saving from the setup page: leave the portal, connect, set the time.
+  if (net::portalRunning()) net::stopPortal();
+  portalShown = false; portalForced = false;
+  drawMessage("Connecting WiFi", "setting the time");
+  const unsigned long nowMs = millis();
+  const bool ok = net::syncOnce(WIFI_CONNECT_MS);
+  if (ok) { timeValid = true; lastSyncMs = lastWifiSync = nowMs; }
+  Serial.println(ok ? "@sync ok" : "@sync fail");
+  if (!ok) { drawMessage("WiFi failed", "check the password"); delay(1600); }
+  clearAll();
+}
+
+void serialCommand(String line) {
+  line.trim();
+  if (line == "info") serialCmdInfo();
+  else if (line == "scan") net::printScan(Serial);
+  else if (line.startsWith("set ")) serialCmdSet(line.substring(4));
+  else if (line == "forget") { net::forgetSettings(); Serial.println("@forgot"); }
+  else Serial.println("@err unknown command");
+}
+
 void manageTime(unsigned long nowMs) {
   // user-requested WiFi (re)setup, even when the time is already known
   if (portalForced && !net::portalRunning()) openPortal(nowMs);
@@ -535,8 +598,16 @@ void loop() {
   // Serial shortcuts mirroring the buttons (handy for testing over USB):
   //   f = next face (BTN1 short)  s = seconds toggle (BTN1 long)  h = 12/24h (BTN2)
   //   w = open WiFi / calendar setup (BTN2 long)   a = calendar screen (BOOT)
+  static String serLine;               // an '@' command being received
+  static bool serCmd = false;
   while (Serial.available()) {
     char c = Serial.read();
+    if (serCmd) {
+      if (c == '\n' || c == '\r') { serCmd = false; serialCommand(serLine); serLine = ""; }
+      else if (serLine.length() < 1024) serLine += c;
+      continue;
+    }
+    if (c == '@') { serCmd = true; serLine = ""; continue; }
     if (c == 'f')      { btnShort(b1); Serial.printf("[UI] face %d: %s\n", faceIdx, faces::name(faceIdx)); }
     else if (c == 's') btnLong(b1);
     else if (c == 'h') btnShort(b2);

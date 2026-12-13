@@ -32,6 +32,18 @@ table{border-collapse:collapse;width:100%;font-size:15px}
 td{border-top:1px solid var(--line);padding:7px 6px;vertical-align:top}
 td:first-child{white-space:nowrap;color:var(--muted);width:1%}
 footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
+.btn{display:inline-block;background:var(--accent);color:var(--accent-fg);border:0;border-radius:10px;padding:10px 18px;font:600 15px system-ui,sans-serif;cursor:pointer;text-decoration:none}
+.btn.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+.btn:disabled{opacity:.45;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
+label.f{display:block;font-weight:600;font-size:14px;margin:14px 0 4px}
+input.f,select.f{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+.status{font-size:14px;padding:8px 12px;border-radius:10px;background:var(--code)}
+.status.ok{color:#1b7f3b}.status.err{color:var(--warn)}
+@media (prefers-color-scheme:dark){.status.ok{color:#6fdc8c}}
+ol.steps{padding-left:22px}ol.steps li{margin:8px 0}
+.hint{font-size:13px;margin-top:4px}
+#setupForm[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -61,6 +73,44 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
   <p class="muted">Plug the clock in over USB-C, press <b>Connect</b>, pick the serial port (usually "USB-SERIAL CH340") and choose <b>Install</b>. Erasing the device on first install is recommended.</p>
 </section>
 
+<section id="setup">
+  <h2>Set up WiFi and Google Calendar</h2>
+  <p>Send your WiFi and calendar details to the clock over the same USB cable. No phone or hotspot needed. (You can also do this from your phone: hold BTN2 on the clock and scan the QR code.)</p>
+  <div class="row">
+    <button class="btn" id="connectBtn">Connect to clock</button>
+    <button class="btn ghost" id="disconnectBtn" hidden>Disconnect</button>
+  </div>
+  <p class="status" id="setupStatus">Plug the clock in over USB and press <b>Connect to clock</b>. If the installer window is open, close it first: only one page can use the port at a time.</p>
+
+  <form id="setupForm" hidden autocomplete="off">
+    <label class="f" for="netSel">WiFi network</label>
+    <div class="row" style="margin:0">
+      <select class="f" id="netSel" style="flex:1"></select>
+      <button class="btn ghost" type="button" id="scanBtn">&#8635; Scan</button>
+    </div>
+    <input class="f" id="netOther" placeholder="Network name (for a hidden network)" hidden style="margin-top:8px">
+    <label class="f" for="pass">WiFi password</label>
+    <input class="f" id="pass" type="password" autocomplete="new-password">
+    <div class="muted hint" id="passHint"></div>
+
+    <label class="f" for="calUrl">Google Calendar secret address (optional)</label>
+    <input class="f" id="calUrl" type="url" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/.../private-.../basic.ics">
+    <div class="hint" id="calHint"></div>
+    <label class="muted" id="calRemoveRow" hidden style="display:block;margin-top:6px"><input type="checkbox" id="calRemove"> Remove the calendar from the clock</label>
+
+    <div class="row" style="margin-top:16px"><button class="btn" type="submit" id="saveBtn">Save to clock</button></div>
+  </form>
+
+  <h2 style="margin-top:22px">Where to find your calendar's secret address</h2>
+  <ol class="steps">
+    <li>Open <a href="https://calendar.google.com/calendar/r/settings" target="_blank" rel="noopener">Google Calendar settings</a> on a computer (on a phone, switch the browser to <i>Desktop site</i>; the Calendar app doesn't show it).</li>
+    <li>In the left column, under <b>Settings for my calendars</b>, click your calendar (usually your own name).</li>
+    <li>Scroll down to <b>Integrate calendar</b>.</li>
+    <li>Find <b>Secret address in iCal format</b>, click the copy icon, and paste it into the box above. It contains <code>private-</code> and ends in <code>basic.ics</code>.</li>
+  </ol>
+  <p class="muted">Don't use the <i>Public address</i> just above it: it only works for public calendars. Keep the secret address private, as anyone who has it can read your calendar. It is stored only on the clock. If it ever leaks, click <b>Reset</b> next to it in Google Calendar and set the new one here. Work or school accounts may have this address turned off by the administrator. More help: <a href="https://support.google.com/calendar/answer/37648" target="_blank" rel="noopener">Google Calendar Help: sync your calendar with other programs</a>.</p>
+</section>
+
 <section>
   <h2>Before you start</h2>
   <ul>
@@ -76,7 +126,7 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
   <ul>
     <li>The clock first tries GPS. Place the GPS near a window or outdoors &mdash; the corner signal bars turn green as satellites are found.</li>
     <li>If GPS has no time after about 45 seconds, the clock shows a <b>QR code</b>. Scan it with your phone to join the clock's <code>DeskClock-XXXX</code> hotspot, then pick your home WiFi on the page that opens. The clock uses WiFi only to fetch the time, then turns the radio off. Press any button to skip this screen.</li>
-    <li><b>Google Calendar (optional):</b> in Google Calendar open Settings &rarr; your calendar &rarr; <i>Integrate calendar</i> and copy the <b>Secret address in iCal format</b>. Hold BTN2 on the clock and paste it into the setup page. Press the BOOT button to switch between the clock and a clock + calendar screen; a reminder appears 10 minutes before each event. It downloads the calendar every 15 minutes. Keep the address private: anyone who has it can read your calendar.</li>
+    <li><b>Google Calendar (optional):</b> in Google Calendar open Settings &rarr; your calendar &rarr; <i>Integrate calendar</i> and copy the <b>Secret address in iCal format</b>. Paste it into <a href="#setup">Set up WiFi and Google Calendar</a> above, or hold BTN2 on the clock and paste it into the phone setup page. Press the BOOT button to switch between the clock and a clock + calendar screen; a reminder appears 10 minutes before each event. It downloads the calendar every 15 minutes. Keep the address private: anyone who has it can read your calendar.</li>
     <li>The timezone is set automatically over WiFi. Without WiFi the clock uses India time (<code>IST-5:30</code>); change <code>TZ_POSIX</code> in <code>src/config.h</code> and run <code>pio run -e release</code> for another default.</li>
   </ul>
 </section>
@@ -100,6 +150,203 @@ footer{color:var(--muted);font-size:13px;text-align:center;margin-top:24px}
 </footer>
 </main>
 <script>
+// ---- USB setup over Web Serial ------------------------------------------
+// The firmware answers one-line commands that start with '@' (see main.cpp).
+(() => {
+  const $ = id => document.getElementById(id);
+  const statusEl = $('setupStatus'), form = $('setupForm');
+  const OTHER = '\u0000other';
+  let port = null, reader = null, buf = '', waiters = [], busy = false, info = null;
+
+  function status(msg, cls) { statusEl.textContent = msg; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
+  const enc = v => encodeURIComponent(v);
+  const dec = v => { try { return decodeURIComponent(v); } catch (e) { return v; } };
+
+  if (!('serial' in navigator)) {
+    $('connectBtn').disabled = true;
+    status('This browser cannot talk to USB devices. Open this page in Chrome or Edge on a computer, or set up from your phone (hold BTN2 on the clock).', 'err');
+    return;
+  }
+
+  function onLine(line) {
+    if (!line.startsWith('@')) return;
+    for (let i = 0; i < waiters.length; i++) {
+      const w = waiters[i];
+      if (w.test(line)) { waiters.splice(i, 1); clearTimeout(w.timer); w.resolve(line); return; }
+    }
+  }
+  function waitFor(test, ms) {
+    return new Promise((resolve, reject) => {
+      const w = { test, resolve };
+      w.timer = setTimeout(() => { waiters = waiters.filter(x => x !== w); reject(new Error('timeout')); }, ms);
+      waiters.push(w);
+    });
+  }
+  async function readLoop() {
+    const dec8 = new TextDecoder();
+    try {
+      while (port && port.readable) {
+        reader = port.readable.getReader();
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec8.decode(value, { stream: true });
+            let nl;
+            while ((nl = buf.search(/[\r\n]/)) >= 0) { const l = buf.slice(0, nl); buf = buf.slice(nl + 1); if (l) onLine(l); }
+            if (buf.length > 4096) buf = buf.slice(-1024);
+          }
+        } finally { reader.releaseLock(); reader = null; }
+      }
+    } catch (e) { /* port lost */ }
+    if (port) disconnected('The clock was unplugged or the connection closed.');
+  }
+  async function send(cmd) {
+    const w = port.writable.getWriter();
+    try { await w.write(new TextEncoder().encode('\n@' + cmd + '\n')); } finally { w.releaseLock(); }
+  }
+  async function command(cmd, test, ms) { const p = waitFor(test, ms); await send(cmd); return p; }
+
+  function parseInfo(line) {
+    const o = {};
+    line.split(' ').slice(1).forEach(kv => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = dec(kv.slice(i + 1)); });
+    return o;
+  }
+  async function getInfo(ms) { return parseInfo(await command('info', l => l.startsWith('@info '), ms)); }
+
+  async function connect() {
+    try { port = await navigator.serial.requestPort(); }
+    catch (e) { return; }                       // user closed the picker
+    try { await port.open({ baudRate: 115200 }); }
+    catch (e) { port = null; status('Could not open the port. Close the installer window or any serial monitor using it, then try again.', 'err'); return; }
+    $('connectBtn').hidden = true; $('disconnectBtn').hidden = false;
+    readLoop();
+    status('Talking to the clock\u2026');
+    // Opening the port can restart the clock: keep asking for ~12 s.
+    for (let i = 0; i < 8 && port; i++) {
+      try { info = await getInfo(1500); break; } catch (e) { /* retry */ }
+    }
+    if (!port) return;
+    if (!info) {
+      status('No answer from the clock. Make sure it runs firmware 1.4 or newer (install it above), then reconnect.', 'err');
+      return;
+    }
+    showInfo();
+    form.hidden = false;
+    scan();
+  }
+  async function disconnect() {
+    const p = port; port = null;
+    try { if (reader) await reader.cancel(); } catch (e) {}
+    try { if (p) await p.close(); } catch (e) {}
+    disconnected('Disconnected.');
+  }
+  function disconnected(msg) {
+    port = null; form.hidden = true;
+    $('connectBtn').hidden = false; $('disconnectBtn').hidden = true;
+    status(msg);
+  }
+  function showInfo() {
+    const parts = ['Connected to the clock (firmware ' + info.fw + ').'];
+    parts.push(info.ssid ? 'WiFi: ' + info.ssid + '.' : 'No WiFi saved yet.');
+    parts.push(info.cal === '1' ? 'Calendar: ' + (info.calst || 'set') + '.' : 'No calendar set.');
+    status(parts.join(' '), 'ok');
+    $('passHint').textContent = info.ssid && info.pass === '1' ? 'Leave empty to keep the saved password for ' + info.ssid + '.' : '';
+    $('calUrl').placeholder = info.cal === '1' ? 'A calendar is set. Leave empty to keep it.' : 'https://calendar.google.com/calendar/ical/.../private-.../basic.ics';
+    $('calRemoveRow').hidden = info.cal !== '1';
+  }
+
+  function fillNets(nets) {
+    const sel = $('netSel'); const prev = sel.value;
+    sel.textContent = '';
+    const saved = info && info.ssid;
+    if (saved && !nets.some(n => n.ssid === saved)) nets.unshift({ ssid: saved, rssi: null, open: false });
+    nets.forEach(n => {
+      const o = document.createElement('option');
+      const bars = n.rssi == null ? 'saved, not in range' : n.rssi >= -55 ? '\u2582\u2584\u2586\u2588' : n.rssi >= -67 ? '\u2582\u2584\u2586' : n.rssi >= -78 ? '\u2582\u2584' : '\u2582';
+      o.value = n.ssid; o.textContent = n.ssid + '   ' + (n.open ? '' : '\uD83D\uDD12 ') + bars;
+      sel.appendChild(o);
+    });
+    const other = document.createElement('option'); other.value = OTHER; other.textContent = 'Other / hidden network\u2026';
+    sel.appendChild(other);
+    sel.value = [prev, saved].find(v => v && [...sel.options].some(o => o.value === v)) || (nets.length ? nets[0].ssid : OTHER);
+    netChanged();
+  }
+  function netChanged() { $('netOther').hidden = $('netSel').value !== OTHER; }
+
+  async function scan() {
+    if (busy || !port) return;
+    busy = true; $('scanBtn').disabled = true; $('saveBtn').disabled = true;
+    const nets = [];
+    const sel = $('netSel');
+    if (!sel.options.length) { const o = document.createElement('option'); o.textContent = 'Scanning\u2026'; sel.appendChild(o); }
+    try {
+      await command('scan', l => {
+        if (l.startsWith('@net ')) { const [, r, op, s] = l.split(' '); nets.push({ rssi: +r, open: op === '1', ssid: dec(s || '') }); return false; }
+        return l.startsWith('@scan ') || l.startsWith('@err');
+      }, 30000);
+    } catch (e) { /* keep what we have */ }
+    fillNets(nets);
+    busy = false; $('scanBtn').disabled = false; $('saveBtn').disabled = false;
+  }
+
+  function checkCal() {
+    const v = $('calUrl').value.trim(), h = $('calHint');
+    h.className = 'hint'; h.textContent = '';
+    if (!v) return true;
+    if (!/^(https|webcal):\/\//i.test(v)) { h.className = 'hint note'; h.textContent = 'This must be a link starting with https:// (copy the Secret address in iCal format).'; return false; }
+    if (/\/public\/basic\.ics/i.test(v)) { h.className = 'hint note'; h.textContent = 'This is the Public address. Use the Secret address (it contains "private-") unless your calendar is public.'; return true; }
+    if (/calendar\.google\.com\/calendar\/ical\/.+\/private-[0-9a-f]+\/basic\.ics$/i.test(v)) { h.className = 'hint muted'; h.textContent = 'Looks like a Google Calendar secret address.'; return true; }
+    h.className = 'hint note'; h.textContent = 'This doesn\'t look like a Google Calendar secret address. It will still be saved if it is an https:// iCal (.ics) link.';
+    return true;
+  }
+
+  async function save(ev) {
+    ev.preventDefault();
+    if (busy || !port) return;
+    const sel = $('netSel').value;
+    const ssid = (sel === OTHER ? $('netOther').value : sel).trim();
+    if (!ssid) { status('Choose a WiFi network (or type its name).', 'err'); return; }
+    if (!checkCal()) return;
+    const cal = $('calUrl').value.trim(), calx = $('calRemove').checked;
+    let cmd = 'set ssid=' + enc(ssid) + '&pass=' + enc($('pass').value);
+    if (calx) cmd += '&calx=1'; else if (cal) cmd += '&cal=' + enc(cal);
+    busy = true; $('saveBtn').disabled = true; $('scanBtn').disabled = true;
+    try {
+      const saved = await command(cmd, l => l.startsWith('@saved') || l.startsWith('@err'), 10000);
+      if (saved.startsWith('@err')) throw new Error(saved.slice(5));
+      const calNote = dec((saved.match(/cal=(\S*)/) || [])[1] || '');
+      status('Saved. The clock is connecting to ' + ssid + '\u2026 (calendar: ' + calNote + ')');
+      const sync = await waitFor(l => l.startsWith('@sync'), 60000);
+      if (sync !== '@sync ok') { status('Saved, but the clock could not connect to ' + ssid + '. Check the password and that the network is 2.4 GHz, then save again.', 'err'); return; }
+      $('pass').value = ''; $('calUrl').value = ''; $('calRemove').checked = false; checkCal();
+      info = await getInfo(3000);
+      if (info.cal !== '1') { showInfo(); status('Done! The clock is on ' + ssid + ' and has set its time.', 'ok'); return; }
+      status('Connected and time set. Downloading your calendar\u2026', 'ok');
+      for (let i = 0; i < 20 && port; i++) {               // ~60 s for the first download
+        await new Promise(r => setTimeout(r, 3000));
+        info = await getInfo(3000);
+        if (info.calst && !/^(Waiting|Downloading)/i.test(info.calst)) break;
+      }
+      showInfo();
+      if (/^Updated/i.test(info.calst || '')) status('Done! WiFi works and your calendar downloaded (' + info.calst + '). Press BOOT on the clock to see it.', 'ok');
+      else status('WiFi works, but the calendar did not download: ' + (info.calst || 'no answer yet') + '. Check the secret address and save it again.', 'err');
+    } catch (e) {
+      status('Something went wrong: ' + e.message + '. Try again, or reconnect.', 'err');
+    } finally {
+      busy = false; $('saveBtn').disabled = false; $('scanBtn').disabled = false;
+    }
+  }
+
+  $('connectBtn').onclick = connect;
+  $('disconnectBtn').onclick = disconnect;
+  $('scanBtn').onclick = scan;
+  $('netSel').onchange = netChanged;
+  $('calUrl').oninput = checkCal;
+  form.onsubmit = save;
+  navigator.serial.addEventListener('disconnect', e => { if (port && e.target === port) disconnected('The clock was unplugged.'); });
+})();
+
 fetch('./manifest.json').then(r=>r.json()).then(m=>{document.getElementById('ver').textContent='Firmware '+m.version;}).catch(()=>{});
 </script>
 </body>
