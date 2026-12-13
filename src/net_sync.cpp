@@ -21,13 +21,14 @@ namespace {
 Preferences prefs;
 String gSsid, gPass, gTz = "UTC0";
 String gCal;                         // Google Calendar secret iCal URL ("" = none)
+SemaphoreHandle_t calMtx = nullptr;  // gCal: written by the portal, read by the calendar task
 bool calFlag = false;                // calendar URL changed in the portal
 SemaphoreHandle_t radioMtx = nullptr;
 volatile bool preempt = false;       // a foreground user is waiting for the radio
 WebServer server(80);
 CaptiveDns dns;
 bool portalUp = false;
-bool portalHasRadio = false;
+bool portalHasRadio = false;         // false while the portal waits for the radio
 bool credsFlag = false;
 String gApName;
 
@@ -190,9 +191,10 @@ void handleRoot() {
          bars(nets[i].rssi) + "</span></label>";
   }
   const bool other = !n || (gSsid.length() && !savedListed);
-  p += "<label class=net><input type=radio name=s value=''" + String(other ? " checked" : "") +
+  p += "<label class=net><input type=radio name=s id=so_r value=''" + String(other ? " checked" : "") +
        "><span class=nm>Other / hidden network</span></label>"
-       "<input name=so placeholder='Network name' value='" + (other ? htmlEscape(gSsid) : String()) + "'>"
+       "<input name=so placeholder='Network name' oninput=\"so_r.checked=true\" value='" +
+       (other ? htmlEscape(gSsid) : String()) + "'>"
        "</div><a class=btn2 href=/rescan>&#8635; Scan again</a>"
        "<label>Password</label><input name=p type=password" +
        String(gSsid.length() ? " placeholder='unchanged if empty'" : "") + ">"
@@ -214,9 +216,16 @@ void handleRescan() {
   server.send(302, "text/plain", "");
 }
 
+void setCalUrl(const String& url) {
+  xSemaphoreTake(calMtx, portMAX_DELAY);
+  gCal = url;
+  xSemaphoreGive(calMtx);
+}
+
 void handleSave() {
-  String ssid = server.arg("s");
-  if (!ssid.length()) ssid = server.arg("so");             // "Other / hidden network"
+  // A typed "Other / hidden network" name wins over the (pre-checked) list choice.
+  String ssid = server.arg("so"); ssid.trim();
+  if (!ssid.length()) ssid = server.arg("s");
   ssid.trim();
   if (!ssid.length()) {                                   // nothing chosen: back to the form
     server.sendHeader("Location", "/", true);
@@ -233,10 +242,10 @@ void handleSave() {
   String cal = server.arg("c"); cal.trim();
   if (cal.startsWith("webcal://")) cal = "https://" + cal.substring(9);
   if (server.hasArg("cx")) {
-    gCal = ""; prefs.remove("ical"); calFlag = true; calNote = "removed";
+    setCalUrl(""); prefs.remove("ical"); calFlag = true; calNote = "removed";
   } else if (cal.length()) {
     if (cal.startsWith("https://") && cal.length() < 480) {
-      gCal = cal; prefs.putString("ical", gCal); calFlag = true;
+      setCalUrl(cal); prefs.putString("ical", cal); calFlag = true;
       calNote = cal.startsWith("https://calendar.google.com/") ? "saved"
               : "saved (not a Google address - make sure it is an .ics link)";
     } else {
@@ -256,6 +265,18 @@ void handleCaptive() {                           // redirect everything to root
   server.send(302, "text/plain", "");
 }
 
+// Bring up the AP, DNS and web server. Only once the portal owns the radio.
+void portalRadioUp() {
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_AP_STA);                 // AP for the portal, STA for scanning
+  WiFi.softAP(gApName.c_str());           // open network
+  delay(100);
+  dns.start(WiFi.softAPIP());
+  server.begin();
+  startScan();                            // async scan for the network list
+  Serial.printf("[net] portal up: AP '%s' at %s\n", gApName.c_str(), PORTAL_IP);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -267,6 +288,11 @@ void begin(const char* defaultTz) {
   gCal  = prefs.isKey("ical") ? prefs.getString("ical", "") : String();
   applyTz();
   radioMtx = xSemaphoreCreateMutex();
+  calMtx = xSemaphoreCreateMutex();
+  server.on("/", handleRoot);             // once: each on() allocates a handler
+  server.on("/save", HTTP_POST, handleSave);
+  server.on("/rescan", handleRescan);
+  server.onNotFound(handleCaptive);
   uint8_t mac[6]; WiFi.macAddress(mac);
   char nm[20]; snprintf(nm, sizeof(nm), "%s%02X%02X", WIFI_AP_PREFIX, mac[4], mac[5]);
   gApName = nm;
@@ -280,8 +306,18 @@ String apName() { return gApName; }
 String qrPayload() { return "WIFI:T:nopass;S:" + gApName + ";;"; }
 const char* portalIp() { return PORTAL_IP; }
 
-bool hasCalendar() { return gCal.length() > 0; }
-String calendarUrl() { return gCal; }
+bool hasCalendar() {
+  xSemaphoreTake(calMtx, portMAX_DELAY);
+  const bool has = gCal.length() > 0;
+  xSemaphoreGive(calMtx);
+  return has;
+}
+String calendarUrl() {
+  xSemaphoreTake(calMtx, portMAX_DELAY);
+  const String url = gCal;
+  xSemaphoreGive(calMtx);
+  return url;
+}
 bool calendarJustChanged() { bool f = calFlag; calFlag = false; return f; }
 
 // --- radio ownership --------------------------------------------------------
@@ -344,30 +380,27 @@ bool syncOnce(uint32_t timeoutMs) {
 // --- portal ---------------------------------------------------------------
 void startPortal() {
   if (portalUp) return;
-  // Hold the radio for as long as the portal is up (stops background fetches).
-  portalHasRadio = lockRadio(15000);
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_AP_STA);                 // AP for the portal, STA for scanning
-  WiFi.softAP(gApName.c_str());           // open network
-  delay(100);
-  dns.start(WiFi.softAPIP());
-  server.on("/", handleRoot);
-  server.on("/save", HTTP_POST, handleSave);
-  server.on("/rescan", handleRescan);
-  server.onNotFound(handleCaptive);
-  server.begin();
-  startScan();                            // async scan for the network list
   portalUp = true;
   credsFlag = false;
-  Serial.printf("[net] portal up: AP '%s' at %s\n", gApName.c_str(), PORTAL_IP);
+  // Hold the radio for as long as the portal is up (stops background fetches).
+  // If a download doesn't let go in time, keep `preempt` raised and finish
+  // bringing the portal up from portalService() once it has: never touch the
+  // radio while the calendar task owns it.
+  preempt = true;
+  portalHasRadio = xSemaphoreTake(radioMtx, pdMS_TO_TICKS(15000)) == pdTRUE;
+  if (portalHasRadio) { preempt = false; portalRadioUp(); }
+  else Serial.println("[net] radio busy - portal waits for it");
 }
 
 void stopPortal() {
   if (!portalUp) return;
-  server.stop();
-  dns.stop();
-  radioOff();
-  if (portalHasRadio) unlockRadio();
+  if (portalHasRadio) {
+    server.stop();
+    dns.stop();
+    radioOff();
+    unlockRadio();
+  }
+  preempt = false;                        // also when we were still waiting
   portalHasRadio = false;
   portalUp = false;
   Serial.println("[net] portal down");
@@ -376,6 +409,11 @@ void stopPortal() {
 bool portalRunning() { return portalUp; }
 void portalService() {
   if (!portalUp) return;
+  if (!portalHasRadio) {                            // still waiting for the download to stop
+    if (xSemaphoreTake(radioMtx, 0) != pdTRUE) return;
+    portalHasRadio = true; preempt = false;
+    portalRadioUp();
+  }
   dns.process();
   server.handleClient();
   static int lastState = 99;                        // log scan results as they land
@@ -386,7 +424,7 @@ void portalService() {
     lastState = st;
   }
 }
-void portalRescan() { if (portalUp) startScan(); }
+void portalRescan() { if (portalUp && portalHasRadio) startScan(); }
 bool credsJustSaved() { bool f = credsFlag; credsFlag = false; return f; }
 
 }  // namespace net

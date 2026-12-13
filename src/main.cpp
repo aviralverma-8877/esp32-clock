@@ -196,6 +196,31 @@ void updateCalendar() {
   calSeen = calSnap.version;
 }
 
+// Word-wrap `s` into lines of <= 300 px in `font`, centred from y. Draws only
+// when `draw`. Returns whether it all fit in maxLines; if not (and drawing),
+// the last line ends with "...".
+bool wrapTitle(const String& s, uint8_t font, int maxLines, int y, bool draw) {
+  const int lineH = font == 4 ? 32 : 18;
+  String rest = s;
+  for (int line = 0; line < maxLines && rest.length(); line++) {
+    int cut = rest.length();
+    while (cut > 0 && tft.textWidth(rest.substring(0, cut), font) > 300) {
+      int sp = rest.lastIndexOf(' ', cut - 1);
+      cut = sp > 0 ? sp : cut - 1;
+    }
+    if (cut <= 0) cut = 1;
+    String out = rest.substring(0, cut);
+    rest = rest.substring(cut); rest.trim();
+    if (draw && line == maxLines - 1 && rest.length()) {   // truncated: end with "..."
+      while (out.length() && tft.textWidth(out + "...", font) > 300) out.remove(out.length() - 1);
+      out.trim(); out += "...";
+    }
+    if (draw) tft.drawString(out, tft.width() / 2, y, font);
+    y += lineH;
+  }
+  return rest.length() == 0;
+}
+
 void drawAlert(const ical::Event& e, int stage, time_t now) {
   tft.fillScreen(COL_BG);
   tft.setTextSize(1);
@@ -205,24 +230,13 @@ void drawAlert(const ical::Event& e, int stage, time_t now) {
   else            snprintf(title, sizeof(title), "STARTING NOW");
   tft.setTextColor(COL_WARN, COL_BG);
   tft.drawString(title, tft.width() / 2, 22, 4);
-  // word-wrap the full title: big font over 3 lines, or small font over 6
-  String rest = e.summary[0] ? String(e.summary) : String("(no title)");
-  const bool big = tft.textWidth(rest, 4) <= 3 * 270;
+  // word-wrap the full title: big font if it wraps into 3 lines, else small
+  // font over 6 (ending in "..." if even that isn't enough)
+  const String title0 = e.summary[0] ? String(e.summary) : String("(no title)");
+  const bool big = wrapTitle(title0, 4, 3, 0, false);
   const uint8_t font = big ? 4 : 2;
-  const int maxLines = big ? 3 : 6, lineH = big ? 32 : 18;
-  int y = big ? 66 : 62;
   tft.setTextColor(COL_DATE, COL_BG);
-  for (int line = 0; line < maxLines && rest.length(); line++) {
-    int cut = rest.length();
-    while (cut > 0 && tft.textWidth(rest.substring(0, cut), font) > 300) {
-      int sp = rest.lastIndexOf(' ', cut - 1);
-      cut = sp > 0 ? sp : cut - 1;
-    }
-    if (cut <= 0) cut = 1;
-    tft.drawString(rest.substring(0, cut), tft.width() / 2, y, font);
-    rest = rest.substring(cut); rest.trim();
-    y += lineH;
-  }
+  wrapTitle(title0, font, big ? 3 : 6, big ? 66 : 62, true);
   tft.setTextColor(COL_TIME, COL_BG);
   tft.drawString(hhmm((time_t)e.start) + " - " + hhmm((time_t)e.end), tft.width() / 2, 180, 4);
   tft.setTextColor(COL_MUTED, COL_BG);
@@ -299,6 +313,7 @@ void btnShort(Btn& b) {
   if (net::portalRunning()) { closePortal(); return; }                 // skip setup
   if (&b == &b0) {                                                     // BOOT: calendar screen
     calendarScreen = !calendarScreen;
+    if (calendarScreen) { toastUntil = 0; toastDrawn = false; }   // its list uses the toast strip
     Serial.printf("[UI] %s\n", calendarScreen ? "calendar screen" : "clock face");
   } else if (&b == &b1) {                                              // next face style
     calendarScreen = false;
@@ -448,7 +463,8 @@ void manageTime(unsigned long nowMs) {
   }
 
   if (timeValid) {                                  // periodic background NTP refresh
-    if (WIFI_RESYNC_MS && net::haveCreds() && nowMs - lastWifiSync >= WIFI_RESYNC_MS) {
+    // not while a reminder is on screen: the "Refreshing" message would wipe it
+    if (WIFI_RESYNC_MS && net::haveCreds() && !alertActive && nowMs - lastWifiSync >= WIFI_RESYNC_MS) {
       lastWifiSync = nowMs;
       drawMessage("Refreshing time", "via WiFi");
       if (net::syncOnce(WIFI_CONNECT_MS)) lastSyncMs = nowMs;

@@ -24,6 +24,10 @@ constexpr int MAX_CANDS = 24;       // more than we output, so overrides can't s
 constexpr int MAX_OVR = 32;
 constexpr int ITER_CAP = 4000;      // recurrence periods walked per event
 constexpr int64_t DAY = 86400;
+// EXDATEs / RECURRENCE-IDs earlier than now - PAST_PAD can't hide anything we
+// keep (no instance that long is still running), so they aren't stored: a
+// years-old series can have hundreds of them and the tables are small.
+constexpr int64_t PAST_PAD = 32 * DAY;
 constexpr int64_t FAR_FUTURE = INT64_C(0x7FFFFFFFFFFF);
 
 // ---------------------------------------------------------------- dates ---
@@ -68,9 +72,10 @@ int nthWeekday(int y, int m, int nth, int wd) {
   return d >= 1 ? d : 0;
 }
 
-int wdCode(const char* s) {   // "SU".."SA" -> 0..6, -1 if unknown
+int wdCode(const char* s) {   // "SU".."SA" (any case) -> 0..6, -1 if unknown
   static const char* const k[7] = {"SU", "MO", "TU", "WE", "TH", "FR", "SA"};
-  for (int i = 0; i < 7; i++) if (s[0] == k[i][0] && s[1] == k[i][1]) return i;
+  const char a = (char)toupper((unsigned char)s[0]), b = a ? (char)toupper((unsigned char)s[1]) : 0;
+  for (int i = 0; i < 7; i++) if (a == k[i][0] && b == k[i][1]) return i;
   return -1;
 }
 
@@ -107,6 +112,7 @@ struct Zone {
 struct Rule {
   char freq = 0;            // 'D' 'W' 'M' 'Y'
   int interval = 1, count = 0, byMonth = 0;
+  int wkst = 1;             // week start, 0 = Sunday (RFC default Monday)
   DT until;
   int nBy = 0; int8_t byWd[7] = {0}, byNth[7] = {0};
   int nMd = 0; int8_t byMd[8] = {0};
@@ -131,7 +137,7 @@ struct Parser::Impl {
   // line assembly
   char line[LINE_MAX_LEN];
   int  len = 0;
-  bool skip = false, nameDone = false, pendingEol = false;
+  bool skip = false, nameDone = false, pendingEol = false, lastCR = false;
 
   // component state
   Comp comp = C_NONE;
@@ -166,13 +172,15 @@ struct Parser::Impl {
   }
 
   void byte(char c) {
-    if (c == '\r') return;
+    // CRLF, LF and CR-only (old Mac) all end a line
+    if (c == '\n' && lastCR) { lastCR = false; return; }   // LF of a CRLF
+    lastCR = c == '\r';
     if (pendingEol) {
       pendingEol = false;
       if (c == ' ' || c == '\t') return;    // folded line: drop the fold marker
       endLine();
     }
-    if (c == '\n') { pendingEol = true; return; }
+    if (c == '\n' || c == '\r') { pendingEol = true; return; }
     if (skip) return;
     if (!nameDone) {
       if (c == ';' || c == ':') {
@@ -185,7 +193,31 @@ struct Parser::Impl {
         c = (char)toupper((unsigned char)c);
       }
     }
-    if (len < LINE_MAX_LEN - 1) line[len++] = c;
+    if (len < LINE_MAX_LEN - 1 || flushList()) line[len++] = c;
+  }
+
+  // A full buffer holding an EXDATE line (Google can write hundreds of values
+  // on one line): hand the complete values over now and keep the header plus
+  // the unfinished value, so nothing is lost to truncation. False if it can't.
+  bool flushList() {
+    if (strncmp(line, "EXDATE", 6) || (line[6] != ';' && line[6] != ':')) return false;
+    line[len] = 0;
+    char* colon = nullptr; bool q = false;
+    for (char* p = line; *p; p++) {
+      if (*p == '"') q = !q;
+      else if (*p == ':' && !q) { colon = p; break; }
+    }
+    if (!colon) return false;
+    char* comma = strrchr(colon, ',');
+    if (!comma) return false;
+    const int head = (int)(colon + 1 - line);
+    const int keep = len - (int)(comma + 1 - line);
+    *comma = 0; len = (int)(comma - line);
+    processLine();                        // only writes '\0's up to the comma
+    *colon = ':';
+    memmove(line + head, comma + 1, keep);
+    len = head + keep;
+    return len < LINE_MAX_LEN - 1;
   }
 
   void endLine() {
@@ -208,7 +240,10 @@ struct Parser::Impl {
     if (!(z.hasStd && z.hasDst && z.toStd.valid && z.toDst.valid))
       return z.hasStd ? z.stdOff : z.dstOff;
     int y, m, d; civilFromDays(floorDiv(wall, DAY), y, m, d);
-    const int64_t dst = transition(y, z.toDst), std = transition(y, z.toStd);
+    // RFC 5545 3.3.5: a time in the spring-forward gap uses the offset from
+    // before the gap, so the switch happens `gap` later in wall time.
+    const int64_t dst = transition(y, z.toDst) + (z.dstOff > z.stdOff ? z.dstOff - z.stdOff : 0);
+    const int64_t std = transition(y, z.toStd) + (z.stdOff > z.dstOff ? z.stdOff - z.dstOff : 0);
     const bool inDst = dst < std ? (wall >= dst && wall < std) : !(wall >= std && wall < dst);
     return inDst ? z.dstOff : z.stdOff;
   }
@@ -248,9 +283,9 @@ struct Parser::Impl {
     if (mo < 1 || mo > 12 || d < 1 || d > 31) return r;
     char val[12];
     r.date = param(params, "VALUE", val, sizeof(val)) && !strcasecmp(val, "DATE");
-    if (v[8] == 'T') {
+    if (v[8] == 'T' || v[8] == 't') {
       if (!digits(v + 9, 2, h) || !digits(v + 11, 2, mi) || !digits(v + 13, 2, s)) return r;
-      r.utc = v[15] == 'Z';
+      r.utc = v[15] == 'Z' || v[15] == 'z';
       r.date = false;
     } else {
       r.date = true;
@@ -304,19 +339,19 @@ struct Parser::Impl {
       if (!eq) { part = next; continue; }
       *eq = 0; const char* key = part; char* val = eq + 1;
       part = next;
-      if (!strcmp(key, "FREQ")) {
-        if      (!strcmp(val, "DAILY"))   r.freq = 'D';
-        else if (!strcmp(val, "WEEKLY"))  r.freq = 'W';
-        else if (!strcmp(val, "MONTHLY")) r.freq = 'M';
-        else if (!strcmp(val, "YEARLY"))  r.freq = 'Y';
+      if (!strcasecmp(key, "FREQ")) {
+        if      (!strcasecmp(val, "DAILY"))   r.freq = 'D';
+        else if (!strcasecmp(val, "WEEKLY"))  r.freq = 'W';
+        else if (!strcasecmp(val, "MONTHLY")) r.freq = 'M';
+        else if (!strcasecmp(val, "YEARLY"))  r.freq = 'Y';
         else r.bad = true;
-      } else if (!strcmp(key, "INTERVAL")) {
+      } else if (!strcasecmp(key, "INTERVAL")) {
         r.interval = atoi(val); if (r.interval < 1) r.interval = 1;
-      } else if (!strcmp(key, "COUNT")) {
+      } else if (!strcasecmp(key, "COUNT")) {
         r.count = atoi(val); if (r.count < 1) r.bad = true;
-      } else if (!strcmp(key, "UNTIL")) {
+      } else if (!strcasecmp(key, "UNTIL")) {
         r.until = parseDT(val, "");
-      } else if (!strcmp(key, "BYDAY")) {
+      } else if (!strcasecmp(key, "BYDAY")) {
         for (char* t = val; t && *t;) {
           char* comma = strchr(t, ','); if (comma) *comma = 0;
           int nth, wd;
@@ -324,7 +359,7 @@ struct Parser::Impl {
           else r.bad = true;
           t = comma ? comma + 1 : nullptr;
         }
-      } else if (!strcmp(key, "BYMONTHDAY")) {
+      } else if (!strcasecmp(key, "BYMONTHDAY")) {
         for (char* t = val; t && *t;) {
           char* comma = strchr(t, ','); if (comma) *comma = 0;
           const int md = atoi(t);
@@ -332,12 +367,13 @@ struct Parser::Impl {
           else r.bad = true;
           t = comma ? comma + 1 : nullptr;
         }
-      } else if (!strcmp(key, "BYMONTH")) {
+      } else if (!strcasecmp(key, "BYMONTH")) {
         if (strchr(val, ',')) r.bad = true;           // one month only
         r.byMonth = atoi(val);
         if (r.byMonth < 1 || r.byMonth > 12) r.bad = true;
-      } else if (!strcmp(key, "WKST")) {
-        // Monday weeks assumed (Google's default)
+      } else if (!strcasecmp(key, "WKST")) {
+        r.wkst = wdCode(val);
+        if (r.wkst < 0 || val[2]) r.bad = true;
       } else {
         r.bad = true;                                  // BYSETPOS, BYHOUR, ...
       }
@@ -422,30 +458,40 @@ struct Parser::Impl {
   }
 
   void begin(const char* v) {
+    if (comp == C_EVENT && !strcasecmp(v, "VEVENT")) {
+      // the previous VEVENT never ended: drop it rather than swallow the rest
+      nest = 0;
+      cur = decltype(cur)();
+      return;
+    }
     if (nest || comp == C_EVENT || comp == C_TZSTD || comp == C_TZDST) { nest++; return; }
     if (comp == C_TZ) {
-      if (!strcmp(v, "STANDARD") || !strcmp(v, "DAYLIGHT")) {
-        comp = v[0] == 'S' ? C_TZSTD : C_TZDST;
+      if (!strcasecmp(v, "STANDARD") || !strcasecmp(v, "DAYLIGHT")) {
+        comp = toupper((unsigned char)v[0]) == 'S' ? C_TZSTD : C_TZDST;
         tzc = decltype(tzc)();
       } else {
         nest++;
       }
       return;
     }
-    if (!strcmp(v, "VEVENT")) {
+    if (!strcasecmp(v, "VEVENT")) {
       comp = C_EVENT;
       cur = decltype(cur)();
-    } else if (!strcmp(v, "VTIMEZONE")) {
+    } else if (!strcasecmp(v, "VTIMEZONE")) {
       comp = C_TZ;
       zt = Zone();
     }
   }
 
   void end(const char* v) {
+    if (!strcasecmp(v, "VCALENDAR")) {       // even after an unterminated component
+      stats.complete = true; comp = C_NONE; nest = 0;
+      return;
+    }
     if (nest) { nest--; return; }
-    if (comp == C_EVENT && !strcmp(v, "VEVENT")) {
+    if (comp == C_EVENT && !strcasecmp(v, "VEVENT")) {
       finishEvent(); comp = C_NONE;
-    } else if ((comp == C_TZSTD || comp == C_TZDST) && (!strcmp(v, "STANDARD") || !strcmp(v, "DAYLIGHT"))) {
+    } else if ((comp == C_TZSTD || comp == C_TZDST) && (!strcasecmp(v, "STANDARD") || !strcasecmp(v, "DAYLIGHT"))) {
       const bool isStd = comp == C_TZSTD;
       bool& has = isStd ? zt.hasStd : zt.hasDst;
       ZoneRule& rule = isStd ? zt.toStd : zt.toDst;
@@ -455,9 +501,7 @@ struct Parser::Impl {
         has = true;
       }
       comp = C_TZ;
-    } else if (comp == C_NONE && !strcmp(v, "VCALENDAR")) {
-      stats.complete = true;
-    } else if (comp == C_TZ && !strcmp(v, "VTIMEZONE")) {
+    } else if (comp == C_TZ && !strcasecmp(v, "VTIMEZONE")) {
       if (nZones < MAX_ZONES && zt.id[0] && findZone(zt.id) < 0) zones[nZones++] = zt;
       comp = C_NONE;
     }
@@ -484,7 +528,10 @@ struct Parser::Impl {
       for (char* t = value; t && *t;) {
         char* comma = strchr(t, ','); if (comma) *comma = 0;
         DT x = parseDT(t, params);
-        if (x.valid && cur.nEx < MAX_EXDATE) cur.ex[cur.nEx++] = toUtc(x);
+        if (x.valid && cur.nEx < MAX_EXDATE) {
+          const int64_t u = toUtc(x);
+          if (u >= now - PAST_PAD && u < windowEnd) cur.ex[cur.nEx++] = u;   // see PAST_PAD
+        }
         t = comma ? comma + 1 : nullptr;
       }
     }
@@ -503,6 +550,8 @@ struct Parser::Impl {
   }
 
   void addOverride(uint32_t uid, int64_t start) {
+    // only originals that could be a kept instance matter (see PAST_PAD)
+    if (start < now - PAST_PAD || start >= windowEnd) return;
     if (nOvr < MAX_OVR) ovr[nOvr++] = {uid, start};
   }
 
@@ -607,12 +656,12 @@ struct Parser::Impl {
         break;
       }
       case 'W': {
-        int idx[7], n = 0;                       // Monday-based day offsets, sorted
+        int idx[7], n = 0;                       // day offsets from WKST, sorted
         bool m7[7] = {false};
-        if (r.nBy) for (int b = 0; b < r.nBy; b++) m7[(r.byWd[b] + 6) % 7] = true;
-        else m7[(weekday(d0) + 6) % 7] = true;
+        if (r.nBy) for (int b = 0; b < r.nBy; b++) m7[(r.byWd[b] - r.wkst + 7) % 7] = true;
+        else m7[(weekday(d0) - r.wkst + 7) % 7] = true;
         for (int i = 0; i < 7; i++) if (m7[i]) idx[n++] = i;
-        const int64_t ws0 = d0 - (weekday(d0) + 6) % 7;
+        const int64_t ws0 = d0 - (weekday(d0) - r.wkst + 7) % 7;
         int64_t i = 0;
         if (!r.count && winStart > ws0) i = (winStart - ws0) / (7 * r.interval);
         for (; iter < ITER_CAP && !stop; i++, iter++) {

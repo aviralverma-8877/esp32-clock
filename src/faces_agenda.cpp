@@ -77,26 +77,29 @@ void header(const struct tm& lt, const ClockState& st) {
     snprintf(clk, sizeof(clk), st.use24h ? "%02d:%02d" : "%d:%02d", h, lt.tm_min);
     snprintf(date, sizeof(date), "%s %d %s", DOW[lt.tm_wday], lt.tm_mday, MON[lt.tm_mon]);
   }
+  // Layout (x): clock 6..146 (widest "12:59" in font 7 is 140 px), AM/PM
+  // 148..174 at the top (beside the status line, above the date), date
+  // right-aligned at 316 and up to ~148 px wide (y 32..58), so none overlap.
   const String night = st.night ? "n" : "d";
   if (pvClock != String(clk) + night) {
     pvClock = String(clk) + night;
-    text(clk, 6, 8, 7, st.night ? COL_TIME_DIM : COL_TIME, 168);
+    text(clk, 6, 8, 7, st.night ? COL_TIME_DIM : COL_TIME, 140);
   }
   if (pvAmPm != ampm) {
     pvAmPm = ampm;
-    text(ampm, 6 + 168 - 26, 40, 2, COL_MUTED, 26);
+    text(ampm, 148, 8, 2, COL_MUTED, 26);
   }
   if (pvDate != String(date) + night) {
     pvDate = String(date) + night;
-    text(date, 316, 32, 4, st.night ? dim565(COL_WARN) : COL_WARN, 140, TR_DATUM);
+    text(date, 316, 32, 4, st.night ? dim565(COL_WARN) : COL_WARN, 150, TR_DATUM);
   }
-  // download status, small, under the GPS icon's left side
+  // download status, small, left of the GPS icon: 16 chars x 6 px = 178..274
   const cal::Snapshot& c = *st.cal;
   String s = c.configured ? String(c.status) : String("");
   const bool err = s.length() && !s.startsWith("Updated");
   if (pvStatus != s) {
     pvStatus = s;
-    char b[24]; strncpy(b, s.c_str(), sizeof(b) - 1); b[sizeof(b) - 1] = 0;
+    char b[17]; strncpy(b, s.c_str(), sizeof(b) - 1); b[sizeof(b) - 1] = 0;
     text(b, 178, 10, 1, err ? COL_WARN : COL_MUTED, 98);
   }
 }

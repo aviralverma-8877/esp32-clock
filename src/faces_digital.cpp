@@ -46,10 +46,11 @@ void drawDateLine(int y, const struct tm& lt, const ClockState& st, uint16_t col
   tft.setTextDatum(TL_DATUM);
 }
 
-// Small label (AM/PM) in font 2, redrawn only on change.
+// Small label (AM/PM) in font 2, redrawn only on change (text or colour).
 void drawTag(int x, int y, const char* s, String& prev, uint16_t col) {
-  if (prev == s) return;
-  prev = s;
+  const String key = String(s) + '#' + String(col);
+  if (prev == key) return;
+  prev = key;
   tft.setTextSize(1);
   tft.setTextDatum(TL_DATUM);
   tft.setTextPadding(24);
@@ -60,6 +61,7 @@ void drawTag(int x, int y, const char* s, String& prev, uint16_t col) {
 
 // ----------------------------------------------------------------- Block --
 String pvTime = RESET_MARK, pvAmPm = RESET_MARK, pvDow = RESET_MARK, pvDate = RESET_MARK;
+bool pvBlockNight = false;   // drawMono only repaints changed chars: recolour all on change
 
 // Dirty-cell monospace text (GLCD 6x8 font scaled); repaints changed chars.
 void drawMono(int16_t x, int16_t y, uint8_t size, const String& s, String& prev,
@@ -94,6 +96,7 @@ void renderBlock(const struct tm& lt, const ClockState& st) {
   const uint8_t tsize = st.showSeconds ? 6 : 7;
   const int16_t ty = st.showSeconds ? 70 : 64;
   int16_t tw = tstr.length() * 6 * tsize, tx = (tft.width() - tw) / 2;
+  if (st.night != pvBlockNight) { pvBlockNight = st.night; pvTime = RESET_MARK; }
   if (pvTime == RESET_MARK || tstr.length() != pvTime.length()) {  // geometry changed
     tft.fillRect(0, 56, tft.width(), 92, COL_BG);                     // time + AM/PM band
     pvTime = ""; pvAmPm = "";

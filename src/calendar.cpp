@@ -11,6 +11,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <memory>
 
 namespace cal {
 namespace {
@@ -57,8 +58,13 @@ void fetch() {
   if (!net::connectSta(WIFI_CONNECT_MS)) {
     snprintf(msg, sizeof(msg), net::radioPreempted() ? "Interrupted" : "WiFi failed");
   } else {
-    WiFiClientSecure* client = new WiFiClientSecure;
+    // Declared before `http` so it is destroyed after it: ~HTTPClient still
+    // calls stop() on the client it was given.
+    std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure);
     client->setCACert(GOOGLE_ROOT_CAS);
+    // Seconds. The TLS handshake doesn't check radioPreempted(); keep it short
+    // so a waiting portal / NTP sync gets the radio soon.
+    client->setHandshakeTimeout(10);
     HTTPClient http;
     http.setConnectTimeout(10000);
     http.setTimeout(15000);
@@ -130,7 +136,6 @@ void fetch() {
       }
       http.end();
     }
-    delete client;
   }
   net::radioOff();
   net::unlockRadio();
