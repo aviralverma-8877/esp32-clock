@@ -31,6 +31,21 @@ bool portalUp = false;
 bool portalHasRadio = false;         // false while the portal waits for the radio
 bool credsFlag = false;
 String gApName;
+volatile uint8_t lastDiscReason = 0;  // last STA disconnect reason (WiFi event task)
+String gLastErr;                     // why the last connect / sync failed
+
+// A short, user-facing reason for a failed connect.
+String connectError(uint8_t reason) {
+  switch (reason) {
+    case WIFI_REASON_NO_AP_FOUND:
+      return "network not found (it must be 2.4 GHz and in range)";
+    case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: case WIFI_REASON_AUTH_EXPIRE:
+      return "wrong password";
+    case 0: return "no answer from the router (timeout)";
+    default: return "could not connect (reason " + String(reason) + ")";
+  }
+}
 
 const char* PORTAL_IP = "192.168.4.1";
 
@@ -300,6 +315,9 @@ void begin(const char* defaultTz) {
   gTz   = prefs.getString("tz", defaultTz);
   gCal  = prefs.isKey("ical") ? prefs.getString("ical", "") : String();
   applyTz();
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    lastDiscReason = info.wifi_sta_disconnected.reason;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   radioMtx = xSemaphoreCreateMutex();
   calMtx = xSemaphoreCreateMutex();
   server.on("/", handleRoot);             // once: each on() allocates a handler
@@ -353,10 +371,13 @@ bool connectSta(uint32_t timeoutMs) {
   Serial.printf("[net] connecting to %s ...\n", gSsid.c_str());
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  lastDiscReason = 0;
   WiFi.begin(gSsid.c_str(), gPass.c_str());
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs && !preempt) delay(100);
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println(preempt ? "[net] connect aborted" : "[net] WiFi connect FAILED");
+    gLastErr = preempt ? String("interrupted") : connectError(lastDiscReason);
+    Serial.printf("[net] WiFi connect FAILED: %s (status %d, reason %u)\n", gLastErr.c_str(),
+                  (int)WiFi.status(), (unsigned)lastDiscReason);
     radioOff();
     return false;
   }
@@ -365,8 +386,8 @@ bool connectSta(uint32_t timeoutMs) {
 }
 
 bool syncOnce(uint32_t timeoutMs) {
-  if (!haveCreds()) return false;
-  if (!lockRadio(15000)) return false;
+  if (!haveCreds()) { gLastErr = "no WiFi saved"; return false; }
+  if (!lockRadio(15000)) { gLastErr = "radio busy, try again"; return false; }
   const uint32_t t0 = millis();
   if (!connectSta(timeoutMs)) { unlockRadio(); return false; }
 
@@ -380,7 +401,7 @@ bool syncOnce(uint32_t timeoutMs) {
   bool ok = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
 
   if (ok) fetchTimezone();                          // may refine gTz
-  else Serial.println("[net] NTP timed out");
+  else { gLastErr = "connected, but no internet (time server did not answer)"; Serial.println("[net] NTP timed out"); }
   applyTz();                                        // always undo configTime's TZ=UTC
 
   sntp_stop();
@@ -440,6 +461,7 @@ void portalService() {
 void portalRescan() { if (portalUp && portalHasRadio) startScan(); }
 bool credsJustSaved() { bool f = credsFlag; credsFlag = false; return f; }
 String savedSsid() { return gSsid; }
+String lastError() { return gLastErr; }
 void forgetSettings() {
   gSsid = ""; gPass = "";
   prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("ical");

@@ -99,6 +99,10 @@ ol.steps{padding-left:22px}ol.steps li{margin:8px 0}
     <label class="muted" id="calRemoveRow" hidden style="display:block;margin-top:6px"><input type="checkbox" id="calRemove"> Remove the calendar from the clock</label>
 
     <div class="row" style="margin-top:16px"><button class="btn" type="submit" id="saveBtn">Save to clock</button></div>
+    <details style="margin-top:10px"><summary class="muted">Clock log (for troubleshooting)</summary>
+      <pre id="clockLog" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;background:var(--code);padding:8px;border-radius:8px"></pre>
+      <p class="muted">The log never shows your password or calendar address.</p>
+    </details>
   </form>
 
   <h2 style="margin-top:22px">Where to find your calendar's secret address</h2>
@@ -168,8 +172,15 @@ ol.steps{padding-left:22px}ol.steps li{margin:8px 0}
     return;
   }
 
+  const logLines = [];
   function onLine(line) {
-    if (!line.startsWith('@')) return;
+    if (!line.startsWith('@')) {
+      if (/^\[(net|cal|BOOT)\]/.test(line)) {          // keep the useful clock log lines
+        logLines.push(line); if (logLines.length > 60) logLines.shift();
+        $('clockLog').textContent = logLines.join('\n');
+      }
+      return;
+    }
     for (let i = 0; i < waiters.length; i++) {
       const w = waiters[i];
       if (w.test(line)) { waiters.splice(i, 1); clearTimeout(w.timer); w.resolve(line); return; }
@@ -318,7 +329,11 @@ ol.steps{padding-left:22px}ol.steps li{margin:8px 0}
       const calNote = dec((saved.match(/cal=(\S*)/) || [])[1] || '');
       status('Saved. The clock is connecting to ' + ssid + '\u2026 (calendar: ' + calNote + ')');
       const sync = await waitFor(l => l.startsWith('@sync'), 60000);
-      if (sync !== '@sync ok') { status('Saved, but the clock could not connect to ' + ssid + '. Check the password and that the network is 2.4 GHz, then save again.', 'err'); return; }
+      if (sync !== '@sync ok') {
+        const why = dec(sync.slice(11).trim()) || 'unknown reason';
+        status('Saved, but the clock could not get online through ' + ssid + ': ' + why + '. Check the password (it is case-sensitive) and that the network is 2.4 GHz, then save again.', 'err');
+        return;
+      }
       $('pass').value = ''; $('calUrl').value = ''; $('calRemove').checked = false; checkCal();
       info = await getInfo(3000);
       if (info.cal !== '1') { showInfo(); status('Done! The clock is on ' + ssid + ' and has set its time.', 'ok'); return; }

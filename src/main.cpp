@@ -440,7 +440,7 @@ void closePortal() {
 //   @info                       -> @info fw=.. time=0/1 ssid=<pct> pass=0/1 cal=0/1 calst=<pct> portal=0/1
 //   @scan                       -> @net <rssi> <open> <ssid-pct> ... then @scan <n>
 //   @set ssid=..&pass=..&cal=..&calx=1   (values %-encoded; pass/cal optional)
-//                               -> @saved cal=<note-pct>, then @sync ok|fail
+//                               -> @saved cal=<note-pct>, then @sync ok | @sync fail <reason-pct>
 //   @forget                     -> clears saved WiFi + calendar -> @forgot
 // Replies start with '@' so they stand out from the normal log.
 void serialCmdInfo() {
@@ -484,8 +484,9 @@ void serialCmdSet(const String& args) {
   const unsigned long nowMs = millis();
   const bool ok = net::syncOnce(WIFI_CONNECT_MS);
   if (ok) { timeValid = true; lastSyncMs = lastWifiSync = nowMs; }
-  Serial.println(ok ? "@sync ok" : "@sync fail");
-  if (!ok) { drawMessage("WiFi failed", "check the password"); delay(1600); }
+  if (ok) Serial.println("@sync ok");
+  else Serial.printf("@sync fail %s\n", net::pctEncode(net::lastError()).c_str());
+  if (!ok) { drawMessage("WiFi failed", net::lastError().substring(0, 26)); delay(2500); }
   clearAll();
 }
 
